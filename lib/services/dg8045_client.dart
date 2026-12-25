@@ -450,7 +450,10 @@ class Dg8045Client implements RouterClient {
     }
   }
 
-  Future<void> _loadCsrf(String path) async {
+  Future<void> _loadCsrf(
+    String path, {
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
     final pathsToTry = <String>[
       path,
       if (path != '/html/index.html') '/html/index.html',
@@ -458,7 +461,7 @@ class Dg8045Client implements RouterClient {
     ];
     String lastSnippet = '';
     for (final p in pathsToTry) {
-      final reply = await _rawRequest('GET', p);
+      final reply = await _rawRequest('GET', p, timeout: timeout);
       final extracted = extractCsrfFromHtml(reply.text);
       if (extracted != null) {
         _csrfParam = extracted.param;
@@ -473,7 +476,7 @@ class Dg8045Client implements RouterClient {
       if (metaRedirect != null) {
         final next = metaRedirect.group(1)!;
         if (next != p) {
-          final r2 = await _rawRequest('GET', next);
+          final r2 = await _rawRequest('GET', next, timeout: timeout);
           final ex2 = extractCsrfFromHtml(r2.text);
           if (ex2 != null) {
             _csrfParam = ex2.param;
@@ -713,21 +716,105 @@ class Dg8045Client implements RouterClient {
     return true;
   }
 
+  Future<bool> _tryWebViewLogin(RouterCredentials credentials) async {
+    if (!preferNativeAndroid || !Platform.isAndroid) return false;
+    try {
+      final raw = await _nativeChannel.invokeMethod<Map<dynamic, dynamic>>(
+        'webViewLogin',
+        {
+          'baseUrl': _baseUrl,
+          'username': credentials.username,
+          'password': credentials.password,
+          'timeoutMs': 20000,
+        },
+      );
+      if (raw == null) return false;
+      final status = _str(raw['status']);
+      final msg = _str(raw['message']);
+      final cookieStr = _str(raw['cookie']);
+      final param = _str(raw['csrfParam']);
+      final token = _str(raw['csrfToken']);
+      final debug = _str(raw['debug']);
+
+      _log(
+        'WEBVIEW',
+        _baseUrl,
+        'status=$status msg=$msg cookieLen=${cookieStr.length} csrf=${param.isNotEmpty} debug=$debug',
+        statusCode: status == 'ok' ? 200 : 400,
+        isError: status != 'ok',
+      );
+
+      if (status == 'ok') {
+        if (cookieStr.isNotEmpty) {
+          for (final pair in cookieStr.split(';')) {
+            final trimmed = pair.trim();
+            final eq = trimmed.indexOf('=');
+            if (eq > 0) {
+              _cookies[trimmed.substring(0, eq).trim()] =
+                  trimmed.substring(eq + 1).trim();
+            }
+          }
+        }
+        if (param.isNotEmpty && token.isNotEmpty) {
+          _csrfParam = param;
+          _csrfToken = token;
+        }
+        return _cookies.isNotEmpty;
+      }
+
+      if (status == 'locked') {
+        throw RouterException(
+          code: RouterErrorCode.locked,
+          messageEn: msg.isNotEmpty
+              ? msg
+              : 'Router login is temporarily locked. Wait 1 minute.',
+          messageAr:
+              'الراوتر مقفول مؤقتاً بسبب محاولات دخول سابقة. انتظر دقيقة وحاول مجدداً ($msg).',
+        );
+      }
+      if (status == 'session_busy') {
+        throw const RouterException(
+          code: RouterErrorCode.sessionBusy,
+          messageEn:
+              'Another admin session is currently active on the router. Log out from the browser or wait 1 minute.',
+          messageAr:
+              'يوجد مستخدم آخر مسجل الدخول حالياً على صفحة الراوتر. أغلق الصفحة من المتصفح أو انتظر دقيقة.',
+        );
+      }
+      if (status == 'bad_credentials') {
+        throw RouterException(
+          code: RouterErrorCode.badCredentials,
+          messageEn: 'Router rejected login: $msg',
+          messageAr: 'رفض الراوتر بيانات الدخول: $msg',
+        );
+      }
+      return false;
+    } on MissingPluginException {
+      return false;
+    } on RouterException {
+      rethrow;
+    } catch (e) {
+      _log('WEBVIEW', _baseUrl, 'Fallback due to: $e', isError: true);
+      return false;
+    }
+  }
+
   @override
   Future<void> login(RouterCredentials credentials) async {
     _credentials = null;
     _cookies.clear();
 
     final clean = credentials.cleanHost;
+    // Try HTTPS first (Vodafone DG8045 listens on 443 and drops port 80), then HTTP.
     final candidates = clean.startsWith('http://') || clean.startsWith('https://')
         ? [clean]
-        : ['http://$clean', 'https://$clean'];
+        : ['https://$clean', 'http://$clean'];
 
     Object? lastErr;
     for (final base in candidates) {
       _baseUrl = base;
       try {
-        await _loadCsrf('/');
+        await _loadCsrf('/', timeout: const Duration(seconds: 6));
         lastErr = null;
         break;
       } catch (e) {
@@ -744,7 +831,18 @@ class Dg8045Client implements RouterClient {
       );
     }
 
-    // 1. Try Huawei SCRAM-SHA-256 first (used on newer Vodafone DG8045 firmwares)
+    // 1. On Android, execute the router's own JS login via hidden WebView
+    //    (100% compatible with any Vodafone Egypt DG8045 password hash variant).
+    final webViewOk = await _tryWebViewLogin(credentials);
+    if (webViewOk) {
+      _credentials = credentials;
+      try {
+        await _loadCsrf(_adminPage);
+      } catch (_) {}
+      return;
+    }
+
+    // 2. Fallback: Huawei SCRAM-SHA-256 (newer non-Atp firmwares)
     final scramLoggedIn = await _tryScramLogin(credentials);
     if (scramLoggedIn) {
       _credentials = credentials;
@@ -754,7 +852,7 @@ class Dg8045Client implements RouterClient {
       return;
     }
 
-    // 2. Fallback to Legacy Huawei SHA-256 + Base64 (/api/system/user_login)
+    // 3. Fallback: Legacy Huawei SHA-256 + Base64 (/api/system/user_login)
     await _loadCsrf('/');
     final hashBuilders = [computeLoginHash, computeLoginHashRawBytes];
     Map<String, dynamic> reply = {};

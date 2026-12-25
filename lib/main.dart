@@ -50,16 +50,24 @@ class _VodaControlAppState extends State<VodaControlApp> {
       builder: (context, _) {
         return MaterialApp(
           debugShowCheckedModeBanner: false,
-          title: 'VodaControl DG8045',
+          title: 'VodaControl',
           locale: _controller.locale,
           supportedLocales: const [
+            Locale('ar', 'EG'),
             Locale('ar'),
+            Locale('en', 'US'),
             Locale('en'),
           ],
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          localeResolutionCallback: (locale, supported) => _controller.locale,
           theme: VividPalette.lightTheme(),
           darkTheme: VividPalette.darkTheme(),
           themeMode: _controller.themeMode,
+          builder: (context, child) => Directionality(
+            textDirection:
+                _controller.isArabic ? TextDirection.rtl : TextDirection.ltr,
+            child: child ?? const SizedBox.shrink(),
+          ),
           home: AnimatedSwitcher(
             duration: const Duration(milliseconds: 350),
             child: _controller.isConnected

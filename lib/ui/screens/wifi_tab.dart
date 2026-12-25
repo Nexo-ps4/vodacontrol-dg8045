@@ -222,7 +222,9 @@ class _WifiTabState extends State<WifiTab> {
             title: s.bandSwitcherTitle,
             accent: VividPalette.cyan,
             trailing: VividBadge(
-              label: snap.has5Ghz ? 'Dual-Band' : '2.4 GHz Only',
+              label: snap.has5Ghz
+                  ? s.t('ثنائي التردد', 'Dual-Band')
+                  : s.t('2.4 GHz فقط', '2.4 GHz Only'),
               color: snap.has5Ghz ? VividPalette.cyan : VividPalette.amber,
               icon: Icons.cell_tower_rounded,
             ),

@@ -41,7 +41,8 @@ class AppController extends ChangeNotifier {
   String get savedPass => _savedPass;
   RouterModel get savedRouterModel => _savedRouterModel;
 
-  Locale get locale => _isArabic ? const Locale('ar') : const Locale('en');
+  Locale get locale =>
+      _isArabic ? const Locale('ar', 'EG') : const Locale('en', 'US');
   ThemeMode get themeMode => _isDarkMode ? ThemeMode.dark : ThemeMode.light;
   AppStrings get strings => AppStrings(_isArabic);
 

@@ -64,6 +64,9 @@ class VividPalette {
     end: Alignment.bottomRight,
   );
 
+  static const String appFontFamily = 'NizarCoconKurdish';
+  static const List<String> appFontFallback = ['Roboto', 'sans-serif'];
+
   static ThemeData darkTheme() {
     const scheme = ColorScheme.dark(
       primary: crimson,
@@ -78,6 +81,8 @@ class VividPalette {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
+      fontFamily: appFontFamily,
+      fontFamilyFallback: appFontFallback,
       colorScheme: scheme,
       scaffoldBackgroundColor: darkBg,
       cardTheme: CardThemeData(
@@ -93,10 +98,12 @@ class VividPalette {
         elevation: 0,
         centerTitle: false,
         titleTextStyle: TextStyle(
+          fontFamily: appFontFamily,
+          fontFamilyFallback: appFontFallback,
           fontSize: 20,
           fontWeight: FontWeight.w800,
           color: Color(0xFFF4F7FF),
-          letterSpacing: -0.3,
+          letterSpacing: -0.2,
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
@@ -126,6 +133,8 @@ class VividPalette {
             borderRadius: BorderRadius.circular(16),
           ),
           textStyle: const TextStyle(
+            fontFamily: appFontFamily,
+            fontFamilyFallback: appFontFallback,
             fontSize: 15,
             fontWeight: FontWeight.w700,
           ),
@@ -138,6 +147,8 @@ class VividPalette {
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return TextStyle(
+            fontFamily: appFontFamily,
+            fontFamilyFallback: appFontFallback,
             fontSize: 11.5,
             fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
             color: selected ? coral : const Color(0xFF8A96B8),
@@ -172,6 +183,8 @@ class VividPalette {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
+      fontFamily: appFontFamily,
+      fontFamilyFallback: appFontFallback,
       colorScheme: scheme,
       scaffoldBackgroundColor: lightBg,
       cardTheme: CardThemeData(
@@ -187,10 +200,12 @@ class VividPalette {
         elevation: 0,
         centerTitle: false,
         titleTextStyle: TextStyle(
+          fontFamily: appFontFamily,
+          fontFamilyFallback: appFontFallback,
           fontSize: 20,
           fontWeight: FontWeight.w800,
           color: Color(0xFF10162B),
-          letterSpacing: -0.3,
+          letterSpacing: -0.2,
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
@@ -220,6 +235,8 @@ class VividPalette {
             borderRadius: BorderRadius.circular(16),
           ),
           textStyle: const TextStyle(
+            fontFamily: appFontFamily,
+            fontFamilyFallback: appFontFallback,
             fontSize: 15,
             fontWeight: FontWeight.w700,
           ),
@@ -232,6 +249,8 @@ class VividPalette {
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return TextStyle(
+            fontFamily: appFontFamily,
+            fontFamilyFallback: appFontFallback,
             fontSize: 11.5,
             fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
             color: selected ? crimson : const Color(0xFF647091),

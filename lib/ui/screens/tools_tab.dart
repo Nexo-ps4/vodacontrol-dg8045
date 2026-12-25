@@ -134,18 +134,33 @@ class _ToolsTabState extends State<ToolsTab> {
         Card(
           child: Column(
             children: [
-              ListTile(
-                leading: const Icon(Icons.translate_rounded,
-                    color: VividPalette.violet),
-                title: Text(s.languageLabel,
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
-                trailing: SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(value: true, label: Text('العربية')),
-                    ButtonSegment(value: false, label: Text('English')),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.translate_rounded,
+                            color: VividPalette.violet),
+                        const SizedBox(width: 12),
+                        Text(
+                          s.languageLabel,
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w700, fontSize: 15.5),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment(value: true, label: Text('العربية')),
+                        ButtonSegment(value: false, label: Text('English')),
+                      ],
+                      selected: {c.isArabic},
+                      onSelectionChanged: (set) => c.setLanguage(set.first),
+                    ),
                   ],
-                  selected: {c.isArabic},
-                  onSelectionChanged: (set) => c.setLanguage(set.first),
                 ),
               ),
               const Divider(height: 1),

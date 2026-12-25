@@ -352,4 +352,130 @@ void main() {
       );
     });
   });
+
+  group('Dg8045Client Huawei SCRAM-SHA-256 login (Vodafone DG8045 newer firmware)', () {
+    late HttpServer server;
+    late String baseUrl;
+    const saltHex = '0123456789abcdef0123456789abcdef';
+    const iterations = 100;
+    const serverNonce = 'server_nonce_9876543210';
+    String lastFirstNonce = '';
+    bool loggedIn = false;
+
+    setUp(() async {
+      loggedIn = false;
+      lastFirstNonce = '';
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      baseUrl = 'http://${server.address.address}:${server.port}';
+
+      server.listen((HttpRequest req) async {
+        final path = req.uri.path;
+        final res = req.response;
+
+        void sendJson(Object data, {int status = 200}) {
+          res.statusCode = status;
+          res.headers.contentType = ContentType.json;
+          res.write('while(1); /*${jsonEncode(data)}*/');
+        }
+
+        if (req.method == 'GET' && (path == '/' || path == '/html/advance.html')) {
+          res.headers.add('Set-Cookie', 'SessionID_R3=scram_sess; Path=/');
+          res.headers.contentType = ContentType.html;
+          res.write(
+            '<html><head><meta name="csrf_param" content="sp1">'
+            '<meta name="csrf_token" content="st1"></head></html>',
+          );
+          await res.close();
+          return;
+        }
+
+        if (req.method == 'POST' && path == '/api/system/user_login_nonce') {
+          final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map<String, dynamic>;
+          final data = body['data'] as Map<String, dynamic>;
+          lastFirstNonce = data['firstnonce'].toString();
+          sendJson({
+            'err': 0,
+            'salt': saltHex,
+            'iterations': iterations,
+            'servernonce': serverNonce,
+            'csrf_param': 'sp2',
+            'csrf_token': 'st2',
+          });
+          await res.close();
+          return;
+        }
+
+        if (req.method == 'POST' && path == '/api/system/user_login_proof') {
+          final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map<String, dynamic>;
+          final data = body['data'] as Map<String, dynamic>;
+          final expectedProof = Dg8045Client.computeScramProof(
+            password: 'vodafone1',
+            saltHex: saltHex,
+            iterations: iterations,
+            firstNonce: lastFirstNonce,
+            serverNonce: serverNonce,
+          );
+          if (data['clientproof'] == expectedProof && data['finalnonce'] == serverNonce) {
+            loggedIn = true;
+            sendJson({
+              'err': 0,
+              'serversignature': 'ok_sig',
+              'csrf_param': 'sp3',
+              'csrf_token': 'st3',
+            });
+          } else {
+            sendJson({'err': 1, 'errorCategory': 'user_pass_err'});
+          }
+          await res.close();
+          return;
+        }
+
+        if (!loggedIn) {
+          res.statusCode = 401;
+          await res.close();
+          return;
+        }
+
+        if (req.method == 'GET' && path == '/api/system/deviceinfo') {
+          sendJson({'DeviceName': 'DG8045', 'UpTime': 600});
+        } else {
+          sendJson([]);
+        }
+        await res.close();
+      });
+    });
+
+    tearDown(() async {
+      await server.close(force: true);
+    });
+
+    test('authenticates via SCRAM-SHA-256 user_login_nonce -> user_login_proof', () async {
+      final client = Dg8045Client(preferNativeAndroid: false);
+      addTearDown(client.dispose);
+
+      await client.login(RouterCredentials(
+        host: baseUrl,
+        username: 'vodafone',
+        password: 'vodafone1',
+      ));
+
+      final snap = await client.fetchAll();
+      expect(snap.info.model, 'DG8045');
+    });
+
+    test('SCRAM rejects wrong password with badCredentials', () async {
+      final client = Dg8045Client(preferNativeAndroid: false);
+      addTearDown(client.dispose);
+
+      await expectLater(
+        () => client.login(RouterCredentials(
+          host: baseUrl,
+          username: 'vodafone',
+          password: 'wrong',
+        )),
+        throwsA(isA<RouterException>()
+            .having((e) => e.code, 'code', RouterErrorCode.badCredentials)),
+      );
+    });
+  });
 }

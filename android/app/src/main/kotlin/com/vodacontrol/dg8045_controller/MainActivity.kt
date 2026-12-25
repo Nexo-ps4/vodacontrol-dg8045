@@ -150,12 +150,15 @@ class MainActivity : FlutterActivity() {
 
             val setCookies = mutableListOf<String>()
             var location = ""
+            var headerCsrfParam = ""
+            var headerCsrfToken = ""
             for ((key, values) in conn.headerFields) {
-                if (key == null || values == null) continue
-                if (key.equals("Set-Cookie", ignoreCase = true)) {
-                    setCookies.addAll(values)
-                } else if (key.equals("Location", ignoreCase = true) && values.isNotEmpty()) {
-                    location = values.first()
+                if (key == null || values == null || values.isEmpty()) continue
+                when {
+                    key.equals("Set-Cookie", ignoreCase = true) -> setCookies.addAll(values)
+                    key.equals("Location", ignoreCase = true) -> location = values.first()
+                    key.equals("csrf_param", ignoreCase = true) -> headerCsrfParam = values.first()
+                    key.equals("csrf_token", ignoreCase = true) -> headerCsrfToken = values.first()
                 }
             }
 
@@ -164,6 +167,8 @@ class MainActivity : FlutterActivity() {
                 "body" to out.toByteArray(),
                 "setCookies" to setCookies,
                 "location" to location,
+                "csrfParam" to headerCsrfParam,
+                "csrfToken" to headerCsrfToken,
             )
         } finally {
             conn.disconnect()

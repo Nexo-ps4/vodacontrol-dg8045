@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +11,8 @@ import 'router_client.dart';
 
 /// Real HTTP/HTTPS API client for Huawei Home Gateway VDSL routers:
 /// Huawei DG8045 (Vodafone Egypt / WE), HG630 V2, and HG633.
+/// Supports both Huawei SCRAM-SHA-256 (`/api/system/user_login_nonce` +
+/// `/api/system/user_login_proof`) and legacy SHA-256+Base64 (`/api/system/user_login`).
 class Dg8045Client implements RouterClient {
   static const MethodChannel _nativeChannel =
       MethodChannel('com.vodacontrol.dg8045/http');
@@ -98,8 +101,8 @@ class Dg8045Client implements RouterClient {
 
   // ---- Pure crypto & parsing helpers (public static for unit testing)
 
-  /// Computes the Huawei Home Gateway login password hash:
-  /// sha256(username + base64(sha256_hex(password)) + csrf_param + csrf_token)
+  /// Legacy Huawei login hash (Variant A):
+  /// sha256(username + base64(utf8(sha256_hex(password))) + csrf_param + csrf_token)
   static String computeLoginHash({
     required String username,
     required String password,
@@ -110,6 +113,94 @@ class Dg8045Client implements RouterClient {
     final encoded = base64Encode(utf8.encode(innerHex));
     final combined = '$username$encoded$csrfParam$csrfToken';
     return sha256.convert(utf8.encode(combined)).toString();
+  }
+
+  /// Legacy Huawei login hash (Variant B — raw SHA-256 bytes base64-encoded):
+  /// sha256(username + base64(sha256_bytes(password)) + csrf_param + csrf_token)
+  static String computeLoginHashRawBytes({
+    required String username,
+    required String password,
+    required String csrfParam,
+    required String csrfToken,
+  }) {
+    final innerBytes = sha256.convert(utf8.encode(password)).bytes;
+    final encoded = base64Encode(innerBytes);
+    final combined = '$username$encoded$csrfParam$csrfToken';
+    return sha256.convert(utf8.encode(combined)).toString();
+  }
+
+  static Uint8List hexDecode(String hex) {
+    final clean = hex.trim();
+    if (clean.length.isOdd || !RegExp(r'^[0-9a-fA-F]+$').hasMatch(clean)) {
+      return Uint8List.fromList(utf8.encode(clean));
+    }
+    final out = Uint8List(clean.length ~/ 2);
+    for (var i = 0; i < out.length; i++) {
+      out[i] = int.parse(clean.substring(i * 2, i * 2 + 2), radix: 16);
+    }
+    return out;
+  }
+
+  static String hexEncode(List<int> bytes) {
+    final sb = StringBuffer();
+    for (final b in bytes) {
+      sb.write(b.toRadixString(16).padLeft(2, '0'));
+    }
+    return sb.toString();
+  }
+
+  static String _randomHexNonce(int byteLen) {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(byteLen, (_) => rng.nextInt(256));
+    return hexEncode(bytes);
+  }
+
+  /// Derives a 32-byte key using PBKDF2-HMAC-SHA256.
+  static Uint8List pbkdf2Sha256(
+    List<int> password,
+    List<int> salt,
+    int iterations,
+  ) {
+    final iters = iterations > 0 ? iterations : 100;
+    final hmac = Hmac(sha256, password);
+    final initial = <int>[...salt, 0, 0, 0, 1];
+    var u = hmac.convert(initial).bytes;
+    final out = Uint8List.fromList(u);
+    for (var i = 1; i < iters; i++) {
+      u = hmac.convert(u).bytes;
+      for (var j = 0; j < out.length; j++) {
+        out[j] ^= u[j];
+      }
+    }
+    return out;
+  }
+
+  /// Computes Huawei's SCRAM-SHA-256 client proof (with Huawei's swapped HMAC key/data order).
+  static String computeScramProof({
+    required String password,
+    required String saltHex,
+    required int iterations,
+    required String firstNonce,
+    required String serverNonce,
+  }) {
+    final salt = hexDecode(saltHex);
+    final salted = pbkdf2Sha256(utf8.encode(password), salt, iterations);
+
+    // Huawei variant: HMAC-SHA256(key="Client Key", data=saltedPassword)
+    final clientKey =
+        Hmac(sha256, utf8.encode('Client Key')).convert(salted).bytes;
+    final storedKey = sha256.convert(clientKey).bytes;
+
+    final authMsg = '$firstNonce,$serverNonce,$serverNonce';
+    // Huawei variant: HMAC-SHA256(key=authMsg, data=storedKey)
+    final clientSig =
+        Hmac(sha256, utf8.encode(authMsg)).convert(storedKey).bytes;
+
+    final proof = Uint8List(clientKey.length);
+    for (var i = 0; i < clientKey.length; i++) {
+      proof[i] = clientKey[i] ^ clientSig[i];
+    }
+    return hexEncode(proof);
   }
 
   /// Unwraps Huawei's anti-JSON-hijacking prefix: `while(1); /*{...}*/`
@@ -199,11 +290,15 @@ class Dg8045Client implements RouterClient {
                   .toList() ??
               const <String>[];
           final location = (raw['location'] as String?) ?? '';
+          final hParam = (raw['csrfParam'] as String?) ?? '';
+          final hToken = (raw['csrfToken'] as String?) ?? '';
           return _TransportResult(
             statusCode: status,
             bodyBytes: bytes,
             setCookies: cookies,
             location: location,
+            csrfParam: hParam,
+            csrfToken: hToken,
           );
         }
       } on MissingPluginException {
@@ -236,6 +331,8 @@ class Dg8045Client implements RouterClient {
       bodyBytes: Uint8List.fromList(collected),
       setCookies: rawSetCookies,
       location: res.headers.value(HttpHeaders.locationHeader) ?? '',
+      csrfParam: res.headers.value('csrf_param') ?? '',
+      csrfToken: res.headers.value('csrf_token') ?? '',
     );
   }
 
@@ -250,6 +347,7 @@ class Dg8045Client implements RouterClient {
     final normalizedPath = path.startsWith('/') ? path : '/$path';
     final uri = Uri.parse('$_baseUrl$normalizedPath');
     final isApi = normalizedPath.startsWith('/api/');
+    final isLoginApi = normalizedPath.startsWith('/api/system/user_login');
 
     final headers = <String, String>{
       'User-Agent':
@@ -260,7 +358,10 @@ class Dg8045Client implements RouterClient {
     };
     if (isApi) {
       headers['X-Requested-With'] = 'XMLHttpRequest';
-      headers['Referer'] = '$_baseUrl$_adminPage';
+      headers['_ResponseFormat'] = 'JSON';
+      headers['Origin'] = _baseUrl;
+      headers['Referer'] =
+          isLoginApi ? '$_baseUrl/html/index.html' : '$_baseUrl$_adminPage';
     }
     if (_cookies.isNotEmpty) {
       headers['Cookie'] =
@@ -282,6 +383,10 @@ class Dg8045Client implements RouterClient {
         timeout: timeout,
       );
       _storeSetCookies(res.setCookies);
+      if (res.csrfParam.isNotEmpty && res.csrfToken.isNotEmpty) {
+        _csrfParam = res.csrfParam;
+        _csrfToken = res.csrfToken;
+      }
       final text = utf8.decode(res.bodyBytes, allowMalformed: true);
 
       // Follow HTTP 301/302/303/307 redirects on HTML pages (e.g. HTTP->HTTPS or / -> /html/index.html)
@@ -308,12 +413,11 @@ class Dg8045Client implements RouterClient {
         );
       }
 
-      final preview =
-          text.replaceAll(RegExp(r'\s+'), ' ').trim();
+      final preview = text.replaceAll(RegExp(r'\s+'), ' ').trim();
       _log(
         method,
         '$_baseUrl$normalizedPath',
-        preview.length > 140 ? '${preview.substring(0, 140)}...' : preview,
+        preview.length > 220 ? '${preview.substring(0, 220)}...' : preview,
         statusCode: res.statusCode,
         isError: res.statusCode >= 400,
       );
@@ -411,10 +515,13 @@ class Dg8045Client implements RouterClient {
     if (r.statusCode >= 400 || r.statusCode == 302) {
       return (reply: r, json: <String, dynamic>{});
     }
-    final decoded = unwrapJson(r.text);
-    final map = decoded is Map<String, dynamic>
-        ? decoded
-        : <String, dynamic>{};
+    Map<String, dynamic> map = <String, dynamic>{};
+    try {
+      final decoded = unwrapJson(r.text);
+      if (decoded is Map<String, dynamic>) {
+        map = decoded;
+      }
+    } catch (_) {}
     final p = _str(map['csrf_param']);
     final t = _str(map['csrf_token']);
     if (p.isNotEmpty && t.isNotEmpty) {
@@ -513,7 +620,98 @@ class Dg8045Client implements RouterClient {
     return lastJson;
   }
 
-  // ---- Authentication
+  // ---- Authentication (Auto-detects Huawei SCRAM-SHA-256 and Legacy SHA-256+Base64)
+
+  void _throwLoginRejection(Map<String, dynamic> reply) {
+    final category = _str(reply['errorCategory']);
+    final err = _intVal(reply['err']) ?? _intVal(reply['errcode']) ?? 0;
+    final retrySec = _intVal(reply['retryTime']) ?? 0;
+
+    if (category.startsWith('Three_time_err') ||
+        category.toLowerCase().contains('lock') ||
+        retrySec > 0 ||
+        err == 3) {
+      final mins = _intVal(reply['waitTime']) ??
+          (retrySec > 0 ? ((retrySec + 59) ~/ 60) : 1);
+      throw RouterException(
+        code: RouterErrorCode.locked,
+        messageEn:
+            'Too many wrong login attempts. Router is locked for $mins minute(s).',
+        messageAr:
+            'تم إدخال كلمة المرور خطأ عدة مرات. الراوتر مقفول مؤقتاً لمدة $mins دقيقة.',
+        waitSeconds: retrySec > 0 ? retrySec : mins * 60,
+      );
+    }
+    if (category == 'Duplicate_login' ||
+        category == 'Too_Many_user' ||
+        category == 'Two_user') {
+      throw const RouterException(
+        code: RouterErrorCode.sessionBusy,
+        messageEn:
+            'Another admin session is currently active on the router. Log out from the browser or wait 1 minute.',
+        messageAr:
+            'يوجد مستخدم آخر مسجل الدخول حالياً على صفحة الراوتر. أغلق الصفحة من المتصفح أو انتظر دقيقة.',
+      );
+    }
+    throw RouterException(
+      code: RouterErrorCode.badCredentials,
+      messageEn:
+          'Wrong username or password (code=${category.isNotEmpty ? category : err}). Check credentials & diagnostics.',
+      messageAr:
+          'اسم المستخدم أو كلمة المرور غير صحيحة (${category.isNotEmpty ? category : "err=$err"}). راجع البيانات أو تفاصيل التشخيص.',
+    );
+  }
+
+  /// Attempts Huawei SCRAM-SHA-256 login. Returns true if logged in,
+  /// false if this firmware does not support `/api/system/user_login_nonce`.
+  Future<bool> _tryScramLogin(RouterCredentials credentials) async {
+    final firstNonce = _randomHexNonce(32);
+    final nonceEx = await _exchange('/api/system/user_login_nonce', {
+      'data': {
+        'username': credentials.username,
+        'firstnonce': firstNonce,
+      },
+    });
+    if (nonceEx.reply.statusCode != 200) return false;
+
+    final nr = nonceEx.json;
+    final serverNonce = _str(nr['servernonce']);
+    final salt = _str(nr['salt']);
+    if (serverNonce.isEmpty || salt.isEmpty) {
+      // Check if router explicitly rejected (e.g. locked / duplicate)
+      final cat = _str(nr['errorCategory']);
+      if (cat.isNotEmpty && cat != 'ok') {
+        _throwLoginRejection(nr);
+      }
+      return false;
+    }
+
+    final iterations = _intVal(nr['iterations']) ?? 100;
+    final proof = computeScramProof(
+      password: credentials.password,
+      saltHex: salt,
+      iterations: iterations,
+      firstNonce: firstNonce,
+      serverNonce: serverNonce,
+    );
+
+    final proofEx = await _exchange('/api/system/user_login_proof', {
+      'data': {
+        'clientproof': proof,
+        'finalnonce': serverNonce,
+      },
+    });
+    final pr = proofEx.json;
+    final err = _intVal(pr['err']) ?? _intVal(pr['errcode']) ?? 0;
+    final cat = _str(pr['errorCategory']);
+    final ok = proofEx.reply.statusCode == 200 &&
+        err == 0 &&
+        (cat.isEmpty || cat == 'ok');
+    if (!ok) {
+      _throwLoginRejection(pr);
+    }
+    return true;
+  }
 
   @override
   Future<void> login(RouterCredentials credentials) async {
@@ -546,60 +744,63 @@ class Dg8045Client implements RouterClient {
       );
     }
 
-    Map<String, dynamic> reply = {};
-    for (var attempt = 0; attempt < 2; attempt++) {
-      final hash = computeLoginHash(
-        username: credentials.username,
-        password: credentials.password,
-        csrfParam: _csrfParam,
-        csrfToken: _csrfToken,
-      );
-      final ex = await _exchange('/api/system/user_login', {
-        'data': {
-          'UserName': credentials.username,
-          'Password': hash,
-        },
-      });
-      reply = ex.json;
-      final category = _str(reply['errorCategory']);
-      final errCode = _intVal(reply['errcode']) ?? 0;
-      if (category.isNotEmpty || !_csrfErrorCodes.contains(errCode)) {
-        break;
-      }
-      await _loadCsrf('/');
+    // 1. Try Huawei SCRAM-SHA-256 first (used on newer Vodafone DG8045 firmwares)
+    final scramLoggedIn = await _tryScramLogin(credentials);
+    if (scramLoggedIn) {
+      _credentials = credentials;
+      try {
+        await _loadCsrf(_adminPage);
+      } catch (_) {}
+      return;
     }
 
-    final category = _str(reply['errorCategory']);
-    if (category != 'ok' && category.isNotEmpty) {
-      if (category.startsWith('Three_time_err')) {
-        final mins = _intVal(reply['waitTime']) ?? 1;
-        throw RouterException(
-          code: RouterErrorCode.locked,
-          messageEn:
-              'Too many wrong login attempts. Router is locked for $mins minute(s).',
-          messageAr:
-              'تم إدخال كلمة المرور خطأ عدة مرات. الراوتر مقفول مؤقتاً لمدة $mins دقيقة.',
-          waitSeconds: mins * 60,
+    // 2. Fallback to Legacy Huawei SHA-256 + Base64 (/api/system/user_login)
+    await _loadCsrf('/');
+    final hashBuilders = [computeLoginHash, computeLoginHashRawBytes];
+    Map<String, dynamic> reply = {};
+    bool loggedIn = false;
+
+    for (var v = 0; v < hashBuilders.length; v++) {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final hash = hashBuilders[v](
+          username: credentials.username,
+          password: credentials.password,
+          csrfParam: _csrfParam,
+          csrfToken: _csrfToken,
         );
+        final ex = await _exchange('/api/system/user_login', {
+          'data': {
+            'UserName': credentials.username,
+            'Password': hash,
+          },
+        });
+        reply = ex.json;
+        final category = _str(reply['errorCategory']);
+        final errCode = _intVal(reply['errcode']) ?? 0;
+        if (category == 'ok' ||
+            (ex.reply.statusCode == 200 &&
+                category.isEmpty &&
+                errCode == 0 &&
+                reply.isNotEmpty)) {
+          loggedIn = true;
+          break;
+        }
+        if (category.isNotEmpty || !_csrfErrorCodes.contains(errCode)) {
+          break;
+        }
+        await _loadCsrf('/');
       }
-      if (category == 'Duplicate_login' ||
-          category == 'Too_Many_user' ||
-          category == 'Two_user') {
-        throw const RouterException(
-          code: RouterErrorCode.sessionBusy,
-          messageEn:
-              'Another admin session is currently active on the router. Log out from the browser or wait 1 minute.',
-          messageAr:
-              'يوجد مستخدم آخر مسجل الدخول حالياً على صفحة الراوتر. أغلق الصفحة من المتصفح أو انتظر دقيقة.',
-        );
+      if (loggedIn) break;
+      final cat = _str(reply['errorCategory']);
+      // Only try Variant B if Variant A specifically reported wrong password
+      if (cat != 'user_pass_err') break;
+      if (v + 1 < hashBuilders.length) {
+        await _loadCsrf('/');
       }
-      throw const RouterException(
-        code: RouterErrorCode.badCredentials,
-        messageEn:
-            'Wrong username or password. Check the sticker on the back of your DG8045 router.',
-        messageAr:
-            'اسم المستخدم أو كلمة المرور غير صحيحة. راجع الملصق الموجود خلف راوتر DG8045.',
-      );
+    }
+
+    if (!loggedIn) {
+      _throwLoginRejection(reply);
     }
 
     _credentials = credentials;
@@ -1294,12 +1495,16 @@ class _TransportResult {
   final Uint8List bodyBytes;
   final List<String> setCookies;
   final String location;
+  final String csrfParam;
+  final String csrfToken;
 
   const _TransportResult({
     required this.statusCode,
     required this.bodyBytes,
     required this.setCookies,
     required this.location,
+    this.csrfParam = '',
+    this.csrfToken = '',
   });
 }
 

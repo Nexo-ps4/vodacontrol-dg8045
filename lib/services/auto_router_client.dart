@@ -108,6 +108,18 @@ class AutoRouterClient implements RouterClient {
       );
 
   @override
+  Future<void> setDeviceBandPreference(
+    String mac,
+    DeviceBandPreference preference, {
+    String? hostname,
+  }) =>
+      _active.setDeviceBandPreference(
+        mac,
+        preference,
+        hostname: hostname,
+      );
+
+  @override
   Future<void> updateWifiSsid({
     required String id,
     required String ssid,

@@ -43,6 +43,8 @@ void main() {
     await tester.tap(navTab('Devices'));
     await tester.pumpAndSettle();
     expect(find.text('Galaxy-S24-Ultra'), findsOneWidget);
+    expect(find.text('2.4G Only'), findsWidgets);
+    expect(find.text('5G Only'), findsWidgets);
 
     await tester.tap(navTab('Wi-Fi'));
     await tester.pumpAndSettle();

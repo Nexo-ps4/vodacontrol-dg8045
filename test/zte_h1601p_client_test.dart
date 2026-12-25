@@ -55,6 +55,8 @@ void main() {
     var dns1 = '192.168.1.1';
     var dns2 = '0.0.0.0';
     var blockedMacs = <String>[];
+    var aclPolicies = <String, String>{};
+    var macRules = <Map<String, String>>[];
     var rebootCalled = false;
     var simulateLocked = false;
 
@@ -68,6 +70,11 @@ void main() {
       dns1 = '192.168.1.1';
       dns2 = '0.0.0.0';
       blockedMacs = [];
+      aclPolicies = {
+        'DEV.WIFI.AP1': 'Disabled',
+        'DEV.WIFI.AP5': 'Disabled',
+      };
+      macRules = [];
       rebootCalled = false;
       simulateLocked = false;
 
@@ -336,9 +343,52 @@ void main() {
                   '<ajax_response_xml_root><OBJ_PARENT_CONTROL_ID>$insts</OBJ_PARENT_CONTROL_ID></ajax_response_xml_root>');
               return;
 
-            case 'wlan_macfilterrule_lua.lua':
+            case 'wlan_macfilteraclpolicy_lua.lua':
+              if (req.method == 'POST') {
+                final count = int.tryParse(form['_InstNum'] ?? '0') ?? 0;
+                for (var i = 0; i < count; i++) {
+                  final id = form['_InstID_$i'];
+                  final pol = form['ACLPolicy_$i'];
+                  if (id != null && pol != null) aclPolicies[id] = pol;
+                }
+                sendText(
+                    '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              final polXml = aclPolicies.entries
+                  .map((e) =>
+                      '<Instance><ParaName>_InstID</ParaName><ParaValue>${e.key}</ParaValue>'
+                      '<ParaName>ACLPolicy</ParaName><ParaValue>${e.value}</ParaValue></Instance>')
+                  .join();
               sendText(
-                  '<ajax_response_xml_root><OBJ_WLANMACFILTER_ID></OBJ_WLANMACFILTER_ID></ajax_response_xml_root>');
+                  '<ajax_response_xml_root><OBJ_WLANMACFILTER_POLICY_ID>$polXml</OBJ_WLANMACFILTER_POLICY_ID></ajax_response_xml_root>');
+              return;
+
+            case 'wlan_macfilterrule_lua.lua':
+              if (req.method == 'POST') {
+                if (form['IF_ACTION'] == 'Apply') {
+                  macRules.add({
+                    '_InstID': 'IGD.WMAC${macRules.length + 1}',
+                    'MACAddress': form['MACAddress'] ?? '',
+                    'Name': form['Name'] ?? '',
+                    'Interface': form['Interface'] ?? '',
+                  });
+                } else if (form['IF_ACTION'] == 'Delete') {
+                  macRules.removeWhere((r) => r['_InstID'] == form['_InstID']);
+                }
+                sendText(
+                    '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              final ruleXml = macRules
+                  .map((r) =>
+                      '<Instance><ParaName>_InstID</ParaName><ParaValue>${r['_InstID']}</ParaValue>'
+                      '<ParaName>MACAddress</ParaName><ParaValue>${r['MACAddress']}</ParaValue>'
+                      '<ParaName>Name</ParaName><ParaValue>${r['Name']}</ParaValue>'
+                      '<ParaName>Interface</ParaName><ParaValue>${r['Interface']}</ParaValue></Instance>')
+                  .join();
+              sendText(
+                  '<ajax_response_xml_root><OBJ_WLANMACFILTER_ID>$ruleXml</OBJ_WLANMACFILTER_ID></ajax_response_xml_root>');
               return;
 
             case 'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua':
@@ -446,6 +496,39 @@ void main() {
               .firstWhere((d) => d.mac == '11:22:33:44:55:66')
               .blocked,
           isFalse);
+
+      // 3b. Per-device band lock: 2.4G Only -> 5G Only -> Both (Auto)
+      await client.setDeviceBandPreference(
+        '11:22:33:44:55:66',
+        DeviceBandPreference.only24,
+      );
+      expect(aclPolicies['DEV.WIFI.AP5'], 'Ban');
+      final snapOnly24 = await client.fetchAll();
+      final dev24 = snapOnly24.devices
+          .firstWhere((d) => d.mac == '11:22:33:44:55:66');
+      expect(dev24.blocked, isFalse);
+      expect(dev24.bandPreference, DeviceBandPreference.only24);
+
+      await client.setDeviceBandPreference(
+        '11:22:33:44:55:66',
+        DeviceBandPreference.only5,
+      );
+      expect(aclPolicies['DEV.WIFI.AP1'], 'Ban');
+      final snapOnly5 = await client.fetchAll();
+      final dev5 = snapOnly5.devices
+          .firstWhere((d) => d.mac == '11:22:33:44:55:66');
+      expect(dev5.blocked, isFalse);
+      expect(dev5.bandPreference, DeviceBandPreference.only5);
+
+      await client.setDeviceBandPreference(
+        '11:22:33:44:55:66',
+        DeviceBandPreference.auto,
+      );
+      final snapAuto = await client.fetchAll();
+      final devAuto = snapAuto.devices
+          .firstWhere((d) => d.mac == '11:22:33:44:55:66');
+      expect(devAuto.blocked, isFalse);
+      expect(devAuto.bandPreference, DeviceBandPreference.auto);
 
       // 4. Update DNS
       await client.updateDns(

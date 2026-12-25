@@ -19,6 +19,12 @@ abstract class RouterClient {
     String allowedTo = '04:01',
   });
 
+  Future<void> setDeviceBandPreference(
+    String mac,
+    DeviceBandPreference preference, {
+    String? hostname,
+  });
+
   Future<void> updateWifiSsid({
     required String id,
     required String ssid,

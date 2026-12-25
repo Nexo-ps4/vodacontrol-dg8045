@@ -967,20 +967,24 @@ class ZteH1601pClient implements RouterClient {
     _lastSsids = ssidData.raw;
     final wifiNetworks = ssidData.configs;
 
-    // 5. Blocked devices (Parental Controls + WLAN MAC Filter)
+    // 5. Blocked devices & per-band MAC locks (Parental Controls + WLAN MAC Filter)
     final parentXml =
         await _safeGet('parentCtrl', 'firewall_parentctrl_lua.lua');
     final macRuleXml =
         await _safeGet('wlanAdvanced', 'wlan_macfilterrule_lua.lua');
-    final blockedMacs = _parseBlockedMacs(parentXml ?? '', macRuleXml ?? '');
+    final accessState = _parseAccessState(parentXml ?? '', macRuleXml ?? '');
 
     // 6. Connected Devices (Wired LAN + Wireless 2.4G / 5G)
     final lanXml =
         await _safeGet('localNetStatus', 'accessdev_landevs_lua.lua');
     final wlanClientXml =
         await _safeGet('localNetStatus', 'wlan_client_stat_lua.lua');
-    final devices =
-        _parseDevices(lanXml ?? '', wlanClientXml ?? '', blockedMacs);
+    final devices = _parseDevices(
+      lanXml ?? '',
+      wlanClientXml ?? '',
+      accessState.blockedMacs,
+      accessState.bandPrefs,
+    );
 
     // 7. LAN DHCP DNS Config
     final dhcpXml = await _safeGet(
@@ -1262,7 +1266,11 @@ class ZteH1601pClient implements RouterClient {
   }
 
   List<ConnectedDevice> _parseDevices(
-      String lanXml, String wlanXml, Set<String> blockedMacs) {
+    String lanXml,
+    String wlanXml,
+    Set<String> blockedMacs,
+    Map<String, DeviceBandPreference> bandPrefs,
+  ) {
     final byMac = <String, ConnectedDevice>{};
 
     // 1. Wireless clients (richer metadata: band, RSSI, SSID)
@@ -1282,6 +1290,7 @@ class ZteH1601pClient implements RouterClient {
         blocked: blockedMacs.contains(mac),
         band: band,
         rssiDbm: m['RSSI'] != null ? int.tryParse(m['RSSI']!) : null,
+        bandPreference: bandPrefs[mac] ?? DeviceBandPreference.auto,
       );
     }
 
@@ -1298,6 +1307,7 @@ class ZteH1601pClient implements RouterClient {
         online: true,
         blocked: blockedMacs.contains(mac),
         band: 'lan',
+        bandPreference: bandPrefs[mac] ?? DeviceBandPreference.auto,
       );
     }
 
@@ -1307,21 +1317,49 @@ class ZteH1601pClient implements RouterClient {
     return list;
   }
 
-  Set<String> _parseBlockedMacs(String parentXml, String macRuleXml) {
+  ({Set<String> blockedMacs, Map<String, DeviceBandPreference> bandPrefs})
+      _parseAccessState(String parentXml, String macRuleXml) {
     final blocked = <String>{};
+    final bandPrefs = <String, DeviceBandPreference>{};
 
+    // Parental Controls block a MAC across all interfaces
     for (final m in parseXmlObject(parentXml, 'OBJ_PARENT_CONTROL_ID')) {
       final mac = normalizeMac(m['ChildId'] ?? '');
       if (mac.isEmpty) continue;
       if ((m['Enable'] ?? '1') == '1') blocked.add(mac);
     }
 
+    // Per-SSID WLAN MAC Filter rules: track 2.4G vs 5G bans separately
+    final banned24 = <String>{};
+    final banned5 = <String>{};
     for (final m in parseXmlObject(macRuleXml, 'OBJ_WLANMACFILTER_ID')) {
       final mac = normalizeMac(m['MACAddress'] ?? '');
-      if (mac.isNotEmpty) blocked.add(mac);
+      if (mac.isEmpty) continue;
+      final iface = (m['Interface'] ?? '').toUpperCase();
+      final apNum = _extractApNumber(iface, 1);
+      if (apNum >= 5 || iface.contains('5G')) {
+        banned5.add(mac);
+      } else {
+        banned24.add(mac);
+      }
     }
 
-    return blocked;
+    final allRuleMacs = {...banned24, ...banned5};
+    for (final mac in allRuleMacs) {
+      final on24 = banned24.contains(mac);
+      final on5 = banned5.contains(mac);
+      if (on24 && on5) {
+        blocked.add(mac);
+      } else if (on5 && !on24) {
+        // Banned from 5 GHz only => locked to 2.4 GHz
+        bandPrefs[mac] = DeviceBandPreference.only24;
+      } else if (on24 && !on5) {
+        // Banned from 2.4 GHz only => locked to 5 GHz
+        bandPrefs[mac] = DeviceBandPreference.only5;
+      }
+    }
+
+    return (blockedMacs: blocked, bandPrefs: bandPrefs);
   }
 
   DnsConfig _parseDns(String dhcpXml, WanInfo wan) {
@@ -1668,6 +1706,131 @@ class ZteH1601pClient implements RouterClient {
         MapEntry('MACAddress', normMac),
         MapEntry('Name', cleanName),
         MapEntry('Interface', primarySsid),
+      ]);
+    }
+  }
+
+  @override
+  Future<void> setDeviceBandPreference(
+    String mac,
+    DeviceBandPreference preference, {
+    String? hostname,
+  }) async {
+    final normMac = normalizeMac(mac);
+    if (normMac.replaceAll(':', '').length != 12) {
+      throw const RouterException(
+        code: RouterErrorCode.invalidInput,
+        messageEn: 'Invalid MAC address.',
+        messageAr: 'عنوان MAC غير صحيح.',
+      );
+    }
+
+    if (_lastSsids.isEmpty) {
+      final ssidXml = await _safeGet('wlanBasic', 'wlan_wlansssidconf_lua.lua');
+      if (ssidXml != null) {
+        final parsed = await _parseWifiNetworks(ssidXml, _lastRfConfigs);
+        _lastSsids = parsed.raw;
+      }
+    }
+
+    final ssids24 = _lastSsids.where((s) => s.band == '2.4').toList();
+    final ssids5 = _lastSsids.where((s) => s.band == '5').toList();
+
+    if (preference != DeviceBandPreference.auto && ssids5.isEmpty) {
+      throw const RouterException(
+        code: RouterErrorCode.unsupported,
+        messageEn: 'This router did not report a 5 GHz Wi-Fi network.',
+        messageAr: 'لم يتم العثور على شبكة 5 GHz على هذا الراوتر.',
+      );
+    }
+
+    // 1. Remove any existing per-SSID MAC filter rules for this MAC first
+    final macRuleXml =
+        await _safeGet('wlanAdvanced', 'wlan_macfilterrule_lua.lua');
+    for (final m in parseXmlObject(macRuleXml ?? '', 'OBJ_WLANMACFILTER_ID')) {
+      if (normalizeMac(m['MACAddress'] ?? '') == normMac) {
+        final id = m['_InstID'] ?? '';
+        if (id.isNotEmpty) {
+          await _postMenuData('wlanAdvanced', 'wlan_macfilterrule_lua.lua', [
+            const MapEntry('IF_ACTION', 'Delete'),
+            MapEntry('_InstID', id),
+          ]);
+        }
+      }
+    }
+
+    if (preference == DeviceBandPreference.auto) {
+      return;
+    }
+
+    // Determine which band's SSIDs must blacklist this MAC
+    // only24 => ban from 5 GHz SSIDs; only5 => ban from 2.4 GHz SSIDs
+    final bannedSsids =
+        preference == DeviceBandPreference.only24 ? ssids5 : ssids24;
+    final bannedIds = bannedSsids.map((s) => s.apId).toSet();
+    if (bannedIds.isEmpty) {
+      throw const RouterException(
+        code: RouterErrorCode.unsupported,
+        messageEn: 'Target Wi-Fi band SSID was not found on the router.',
+        messageAr: 'لم يتم العثور على شبكة التردد المستهدف في الراوتر.',
+      );
+    }
+
+    // 2. Ensure ACLPolicy = Ban on the banned band's SSIDs (preserving others)
+    final policyXml =
+        await _safeGet('wlanAdvanced', 'wlan_macfilteraclpolicy_lua.lua');
+    final policyInstances = parseXmlInstances(policyXml ?? '')
+        .where((m) => (m['_InstID'] ?? '').isNotEmpty && m.containsKey('ACLPolicy'))
+        .toList();
+
+    if (policyInstances.isNotEmpty) {
+      var needsUpdate = false;
+      final fields = <MapEntry<String, String>>[
+        const MapEntry('IF_ACTION', 'Apply'),
+        MapEntry('_InstNum', '${policyInstances.length}'),
+      ];
+      for (var i = 0; i < policyInstances.length; i++) {
+        final p = policyInstances[i];
+        final instId = p['_InstID']!;
+        final currentPolicy = p['ACLPolicy'] ?? 'Disabled';
+        if (bannedIds.contains(instId) &&
+            currentPolicy.toLowerCase() == 'allow') {
+          throw const RouterException(
+            code: RouterErrorCode.rejected,
+            messageEn:
+                'Wi-Fi MAC Filter is currently set to Whitelist (Allow). Switch it to Blacklist or Disabled in router settings first.',
+            messageAr:
+                'فلتر الـ MAC على هذا التردد مضبوط حالياً على القائمة البيضاء (Allow). حوّله أولاً لـ Blacklist أو Disabled لتجنب فصل الأجهزة.',
+          );
+        }
+        final nextPolicy =
+            bannedIds.contains(instId) ? 'Ban' : currentPolicy;
+        if (nextPolicy != currentPolicy) needsUpdate = true;
+        fields.add(MapEntry('_InstID_$i', instId));
+        fields.add(MapEntry('ACLPolicy_$i', nextPolicy));
+      }
+      if (needsUpdate) {
+        await _postMenuData(
+          'wlanAdvanced',
+          'wlan_macfilteraclpolicy_lua.lua',
+          fields,
+        );
+      }
+    }
+
+    // 3. Add a blacklist rule on every active SSID of the banned band
+    final suffix = normMac.replaceAll(':', '').substring(6);
+    final ruleName = preference == DeviceBandPreference.only24
+        ? 'Lock24_$suffix'
+        : 'Lock5G_$suffix';
+
+    for (final ssidId in bannedIds) {
+      await _postMenuData('wlanAdvanced', 'wlan_macfilterrule_lua.lua', [
+        const MapEntry('IF_ACTION', 'Apply'),
+        const MapEntry('_InstID', '-1'),
+        MapEntry('MACAddress', normMac),
+        MapEntry('Name', ruleName),
+        MapEntry('Interface', ssidId),
       ]);
     }
   }

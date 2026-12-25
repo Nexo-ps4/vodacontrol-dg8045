@@ -205,6 +205,26 @@ class _DevicesTabState extends State<DevicesTab> {
     );
   }
 
+  Future<void> _setBandPreference(
+    ConnectedDevice device,
+    DeviceBandPreference pref,
+  ) async {
+    final s = widget.controller.strings;
+    final err = await widget.controller.runAction(
+      (c) => c.setDeviceBandPreference(
+        device.mac,
+        pref,
+        hostname: device.displayName,
+      ),
+    );
+    if (!mounted) return;
+    showVividSnack(
+      context,
+      err ?? s.deviceBandUpdatedMsg(pref),
+      isError: err != null,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final snap = widget.controller.snapshot!;
@@ -359,8 +379,10 @@ class _DevicesTabState extends State<DevicesTab> {
                   device: device,
                   icon: _iconForDevice(device),
                   controller: widget.controller,
+                  showBandLock: snap.has5Ghz && device.band != 'lan',
                   onToggleBlock: () => _toggleBlock(device),
                   onSchedule: () => _openScheduleDialog(device),
+                  onSelectBand: (pref) => _setBandPreference(device, pref),
                   onCopyMac: () {
                     Clipboard.setData(ClipboardData(text: device.mac));
                     showVividSnack(context, '${s.copiedMsg}: ${device.mac}');
@@ -461,16 +483,20 @@ class _DeviceCard extends StatelessWidget {
   final ConnectedDevice device;
   final IconData icon;
   final AppController controller;
+  final bool showBandLock;
   final VoidCallback onToggleBlock;
   final VoidCallback onSchedule;
+  final ValueChanged<DeviceBandPreference> onSelectBand;
   final VoidCallback onCopyMac;
 
   const _DeviceCard({
     required this.device,
     required this.icon,
     required this.controller,
+    required this.showBandLock,
     required this.onToggleBlock,
     required this.onSchedule,
+    required this.onSelectBand,
     required this.onCopyMac,
   });
 
@@ -645,7 +671,124 @@ class _DeviceCard extends StatelessWidget {
                 ),
               ],
             ),
+            if (showBandLock && !device.blocked) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: VividPalette.cyan.withValues(alpha: 0.06),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                      color: VividPalette.cyan.withValues(alpha: 0.22)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.cell_tower_rounded,
+                            size: 14, color: VividPalette.cyan),
+                        const SizedBox(width: 6),
+                        Text(
+                          s.deviceBandLockTitle,
+                          style: const TextStyle(
+                              fontSize: 11.5, fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _DeviceBandPill(
+                            label: s.deviceBandOnly24,
+                            color: VividPalette.emerald,
+                            selected: device.bandPreference ==
+                                DeviceBandPreference.only24,
+                            onTap: controller.isBusy
+                                ? null
+                                : () =>
+                                    onSelectBand(DeviceBandPreference.only24),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: _DeviceBandPill(
+                            label: s.deviceBandBoth,
+                            color: VividPalette.cyan,
+                            selected: device.bandPreference ==
+                                DeviceBandPreference.auto,
+                            onTap: controller.isBusy
+                                ? null
+                                : () => onSelectBand(DeviceBandPreference.auto),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: _DeviceBandPill(
+                            label: s.deviceBandOnly5,
+                            color: VividPalette.violet,
+                            selected: device.bandPreference ==
+                                DeviceBandPreference.only5,
+                            onTap: controller.isBusy
+                                ? null
+                                : () =>
+                                    onSelectBand(DeviceBandPreference.only5),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DeviceBandPill extends StatelessWidget {
+  final String label;
+  final Color color;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  const _DeviceBandPill({
+    required this.label,
+    required this.color,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
+        decoration: BoxDecoration(
+          color: selected ? color.withValues(alpha: 0.24) : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected ? color : color.withValues(alpha: 0.30),
+            width: selected ? 1.6 : 1,
+          ),
+        ),
+        child: Text(
+          label,
+          textAlign: TextAlign.center,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
+            color: selected ? color : null,
+          ),
         ),
       ),
     );

@@ -1685,6 +1685,21 @@ class Dg8045Client implements RouterClient {
     if (v is num) return v.toDouble();
     return double.tryParse(v.toString().trim());
   }
+
+  @override
+  Future<void> setDeviceBandPreference(
+    String mac,
+    DeviceBandPreference preference, {
+    String? hostname,
+  }) async {
+    throw const RouterException(
+      code: RouterErrorCode.unsupported,
+      messageEn:
+          'Per-device 2.4 GHz / 5 GHz band lock requires a Dual-Band router (such as ZTE ZXHN H1601P). Huawei DG8045 is 2.4 GHz only.',
+      messageAr:
+          'تخصيص تردد 2.4 أو 5 GHz لكل جهاز يتطلب راوتر ثنائي التردد مثل ZTE ZXHN H1601P، بينما DG8045 يعمل على 2.4 GHz فقط.',
+    );
+  }
 }
 
 class _TransportResult {

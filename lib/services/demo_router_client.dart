@@ -360,6 +360,28 @@ class DemoRouterClient implements RouterClient {
   }
 
   @override
+  Future<void> setDeviceBandPreference(
+    String mac,
+    DeviceBandPreference preference, {
+    String? hostname,
+  }) async {
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    final idx = _devices.indexWhere((d) => d.mac.toUpperCase() == mac.toUpperCase());
+    if (idx >= 0) {
+      final d = _devices[idx];
+      final nextBand = preference == DeviceBandPreference.only5
+          ? '5'
+          : (preference == DeviceBandPreference.only24 ? '2.4' : d.band);
+      _devices[idx] = d.copyWith(
+        bandPreference: preference,
+        band: d.band == 'lan' ? 'lan' : nextBand,
+      );
+    }
+    _record('POST', 'wlan_macfilterrule_lua.lua',
+        '$mac -> bandPreference=${preference.name}');
+  }
+
+  @override
   void clearLogs() => _logs.clear();
 
   @override

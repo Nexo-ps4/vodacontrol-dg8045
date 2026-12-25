@@ -185,6 +185,12 @@ class AccessRule {
   bool get isFullBlock => dailyFrom == '04:00' && dailyTo == '04:01';
 }
 
+enum DeviceBandPreference {
+  auto,
+  only24,
+  only5,
+}
+
 class ConnectedDevice {
   final String mac;
   final String ip;
@@ -194,6 +200,7 @@ class ConnectedDevice {
   final String band; // '2.4', '5', 'lan', 'unknown'
   final int? rssiDbm;
   final String? blockSchedule; // e.g. '08:00 - 22:00' if scheduled
+  final DeviceBandPreference bandPreference;
 
   const ConnectedDevice({
     required this.mac,
@@ -204,6 +211,7 @@ class ConnectedDevice {
     required this.band,
     this.rssiDbm,
     this.blockSchedule,
+    this.bandPreference = DeviceBandPreference.auto,
   });
 
   String get displayName =>
@@ -224,6 +232,8 @@ class ConnectedDevice {
     bool? blocked,
     String? blockSchedule,
     bool? online,
+    String? band,
+    DeviceBandPreference? bandPreference,
   }) {
     return ConnectedDevice(
       mac: mac,
@@ -231,9 +241,10 @@ class ConnectedDevice {
       hostname: hostname,
       online: online ?? this.online,
       blocked: blocked ?? this.blocked,
-      band: band,
+      band: band ?? this.band,
       rssiDbm: rssiDbm,
       blockSchedule: blockSchedule ?? this.blockSchedule,
+      bandPreference: bandPreference ?? this.bandPreference,
     );
   }
 }

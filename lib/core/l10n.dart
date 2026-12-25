@@ -122,6 +122,23 @@ class AppStrings {
   String get applySchedule => t('تطبيق الجدول', 'Apply Schedule');
   String get enterMacLabel => t('عنوان الـ MAC (مثال: AA:BB:CC:11:22:33)', 'MAC Address (e.g. AA:BB:CC:11:22:33)');
   String get allowedWindow => t('مسموح', 'Allowed');
+  String get deviceBandLockTitle => t('تخصيص التردد للجهاز:', 'Device Band Lock:');
+  String get deviceBandOnly24 => t('2.4G فقط', '2.4G Only');
+  String get deviceBandBoth => t('الاتنين', 'Both');
+  String get deviceBandOnly5 => t('5G فقط', '5G Only');
+  String deviceBandUpdatedMsg(DeviceBandPreference pref) {
+    switch (pref) {
+      case DeviceBandPreference.only24:
+        return t('تم قصر الجهاز على شبكة 2.4 GHz فقط',
+            'Device locked to 2.4 GHz only');
+      case DeviceBandPreference.only5:
+        return t('تم قصر الجهاز على شبكة 5 GHz فقط',
+            'Device locked to 5 GHz only');
+      case DeviceBandPreference.auto:
+        return t('تم السماح للجهاز بالترددين (2.4 + 5 GHz)',
+            'Device allowed on both 2.4 & 5 GHz');
+    }
+  }
 
   // Wi-Fi, Band Switcher (2.4 / 5 GHz) & Speed Limiter
   String get bandSwitcherTitle => t('التحويل بين تردد 2.4GHz و 5GHz', '2.4 GHz ↔ 5 GHz Band Switcher');

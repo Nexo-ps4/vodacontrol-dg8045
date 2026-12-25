@@ -47,5 +47,6 @@ app.*.map.json
 # Widget Preview related
 .widget_preview/
 
-# Release APKs are uploaded to GitHub Releases instead of committed to git
+# Release APKs live in apk/
 *.apk
+!apk/*.apk

@@ -4,6 +4,15 @@
 
 Modern Vivid Bilingual (**Arabic / English**) Android controller app for **Vodafone Huawei DG8045** VDSL routers.
 
+## التحميل المباشر للأندرويد / Direct APK Download
+- **أغلب الهواتف الحديثة (64-bit — موصى به)**: [VodaControl-DG8045-arm64.apk (19 MB)](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/VodaControl-DG8045-arm64.apk)
+- **الهواتف الأقدم (32-bit)**: [VodaControl-DG8045-arm32.apk (17 MB)](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/VodaControl-DG8045-arm32.apk)
+
+### طريقة التثبيت:
+1. حمّل ملف **VodaControl-DG8045-arm64.apk** على هاتفك الأندرويد.
+2. افتح الملف واسمح بالتثبيت من مصادر غير معروفة (*Install unknown apps*).
+3. اتصل بواي فاي الراوتر وسجّل الدخول ببيانات صفحة الراوتر (`vodafone` أو `admin` + كلمة المرور خلف الراوتر) — أو جرّب **وضع التجربة (Demo Mode)** أولاً.
+
 ## المميزات / Features
 - **لوحة التحكم وجودة الخط (Dashboard & DSL Health)**: سرعة التحميل والرفع الحالية مقابل أقصى سرعة للخط، وتقييم تلقائي لجودة الخط (SNR Margin & Attenuation) مع نصائح واضحة.
 - **إدارة الأجهزة والحظر (Devices & Access Rules)**: عرض كل الأجهزة المتصلة والـ RSSI، حظر/فك حظر بضغطة واحدة، وجدولة ساعات السماح بالإنترنت يومياً، وحظر أي MAC يدوياً.
@@ -11,12 +20,9 @@ Modern Vivid Bilingual (**Arabic / English**) Android controller app for **Vodaf
 - **الشبكة والـ DNS (Network & DNS)**: بروفايلات DNS جاهزة بضغطة واحدة (Cloudflare، حماية العائلة، AdGuard مانع الإعلانات، Google DNS، OpenDNS، أو مخصص) + تجديد الـ IP عبر PPPoE Reconnect.
 - **الأدوات والتشخيص (Tools & Diagnostics)**: إعادة تشغيل الراوتر، تغيير باسورد صفحة الراوتر، وضع التجربة (Demo Mode)، وسجل API Logs للتشخيص.
 
-## التحميل والتثبيت / Download & Install
-حمّل ملف `VodaControl-DG8045.apk` من قسم **Releases** وثبّته مباشرة على هاتفك الأندرويد.
-
 ## البناء من الكود / Build from Source
 ```bash
 flutter pub get
 flutter test
-flutter build apk --release
+flutter build apk --release --split-per-abi
 ```

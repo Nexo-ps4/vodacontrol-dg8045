@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_controller.dart';
@@ -404,6 +405,60 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                   ),
+                  if (c.lastError != null && c.apiLogs.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Card(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                        side: BorderSide(
+                            color: VividPalette.rose.withValues(alpha: 0.55)),
+                      ),
+                      child: ExpansionTile(
+                        leading: const Icon(Icons.bug_report_rounded,
+                            color: VividPalette.rose),
+                        title: Text(
+                          s.t('تفاصيل التشخيص (اضغط للعرض)',
+                              'Connection Diagnostics (Tap to view)'),
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w800, fontSize: 13.5),
+                        ),
+                        childrenPadding:
+                            const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                        children: [
+                          ...c.apiLogs.take(6).map((l) => Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    '${l.method} ${l.path} [${l.statusCode ?? "ERR"}]\n${l.summary}',
+                                    textDirection: TextDirection.ltr,
+                                    style: const TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ),
+                              )),
+                          Align(
+                            alignment: AlignmentDirectional.centerEnd,
+                            child: TextButton.icon(
+                              onPressed: () {
+                                final dump = c.apiLogs
+                                    .take(10)
+                                    .map((l) =>
+                                        '${l.method} ${l.path} [${l.statusCode ?? "ERR"}] ${l.summary}')
+                                    .join('\n');
+                                Clipboard.setData(ClipboardData(text: dump));
+                                showVividSnack(context, s.copiedMsg);
+                              },
+                              icon: const Icon(Icons.copy_rounded, size: 16),
+                              label: Text(s.t('نسخ التشخيص', 'Copy Logs')),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,

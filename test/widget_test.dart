@@ -28,7 +28,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Verify Dashboard renders
-    expect(find.text('DEMO MODE'), findsOneWidget);
+    expect(find.text('DEMO'), findsOneWidget);
     expect(find.text('DSL Line Speed'), findsOneWidget);
 
     Finder navTab(String label) => find.descendant(

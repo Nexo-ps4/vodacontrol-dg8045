@@ -39,31 +39,34 @@ class _HomeShellState extends State<HomeShell> {
 
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: 16,
+        titleSpacing: 12,
         title: Row(
           children: [
             Container(
-              width: 34,
-              height: 34,
+              width: 32,
+              height: 32,
               decoration: BoxDecoration(
                 gradient: VividPalette.heroGradient,
-                borderRadius: BorderRadius.circular(11),
+                borderRadius: BorderRadius.circular(10),
               ),
               child: const Icon(Icons.wifi_tethering_rounded,
-                  color: Colors.white, size: 20),
+                  color: Colors.white, size: 19),
             ),
-            const SizedBox(width: 10),
-            Flexible(
-              child: Text(
-                s.appTitle,
-                overflow: TextOverflow.ellipsis,
+            const SizedBox(width: 8),
+            Text(
+              s.appTitle,
+              style: const TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w900,
               ),
             ),
             if (c.isDemo) ...[
-              const SizedBox(width: 8),
-              VividBadge(
-                label: s.demoBadge,
-                color: VividPalette.amber,
+              const SizedBox(width: 6),
+              Flexible(
+                child: VividBadge(
+                  label: s.t('تجربة', 'DEMO'),
+                  color: VividPalette.amber,
+                ),
               ),
             ],
           ],

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 
 import '../models/router_models.dart';
 import 'router_client.dart';
@@ -10,6 +11,9 @@ import 'router_client.dart';
 /// Real HTTP/HTTPS API client for Huawei Home Gateway VDSL routers:
 /// Huawei DG8045 (Vodafone Egypt / WE), HG630 V2, and HG633.
 class Dg8045Client implements RouterClient {
+  static const MethodChannel _nativeChannel =
+      MethodChannel('com.vodacontrol.dg8045/http');
+
   static const String _adminPage = '/html/advance.html';
   static const String _macFilterPath = '/api/ntwk/macfilter';
   static const String _rulePrefix = 'vc-';
@@ -31,6 +35,7 @@ class Dg8045Client implements RouterClient {
   };
 
   final HttpClient _http;
+  final bool preferNativeAndroid;
   final Map<String, String> _cookies = {};
   final List<ApiLogEntry> _logs = [];
 
@@ -39,7 +44,7 @@ class Dg8045Client implements RouterClient {
   String _csrfToken = '';
   RouterCredentials? _credentials;
 
-  Dg8045Client({HttpClient? httpClient})
+  Dg8045Client({HttpClient? httpClient, this.preferNativeAndroid = true})
       : _http = httpClient ?? _createHttpClient();
 
   static HttpClient _createHttpClient() {
@@ -109,7 +114,7 @@ class Dg8045Client implements RouterClient {
 
   /// Unwraps Huawei's anti-JSON-hijacking prefix: `while(1); /*{...}*/`
   static dynamic unwrapJson(String rawText) {
-    final trimmed = rawText.trim();
+    final trimmed = rawText.trim().replaceFirst('\uFEFF', '');
     if (trimmed.isEmpty) return <String, dynamic>{};
     String body = trimmed;
     if (body.startsWith('while(1);')) {
@@ -153,7 +158,86 @@ class Dg8045Client implements RouterClient {
     return List.generate(6, (i) => hex.substring(i * 2, i * 2 + 2)).join(':');
   }
 
-  // ---- Low-level HTTP transport
+  void _storeSetCookies(Iterable<String> rawSetCookies) {
+    for (final header in rawSetCookies) {
+      final firstPart = header.split(';').first.trim();
+      final eq = firstPart.indexOf('=');
+      if (eq > 0) {
+        final k = firstPart.substring(0, eq).trim();
+        final v = firstPart.substring(eq + 1).trim();
+        if (v.isNotEmpty) _cookies[k] = v;
+      }
+    }
+  }
+
+  // ---- Low-level HTTP transport (Android Native Legacy-TLS + Dart fallback)
+
+  Future<_TransportResult> _sendViaNativeOrDart({
+    required Uri uri,
+    required String method,
+    required Map<String, String> headers,
+    Uint8List? bodyBytes,
+    required Duration timeout,
+  }) async {
+    if (preferNativeAndroid && Platform.isAndroid) {
+      try {
+        final raw = await _nativeChannel.invokeMethod<Map<dynamic, dynamic>>(
+          'request',
+          {
+            'url': uri.toString(),
+            'method': method,
+            'headers': headers,
+            'body': ?bodyBytes,
+            'timeoutMs': timeout.inMilliseconds,
+          },
+        );
+        if (raw != null) {
+          final status = (raw['statusCode'] as int?) ?? 0;
+          final bytes = (raw['body'] as Uint8List?) ?? Uint8List(0);
+          final cookies = (raw['setCookies'] as List?)
+                  ?.map((e) => e.toString())
+                  .toList() ??
+              const <String>[];
+          final location = (raw['location'] as String?) ?? '';
+          return _TransportResult(
+            statusCode: status,
+            bodyBytes: bytes,
+            setCookies: cookies,
+            location: location,
+          );
+        }
+      } on MissingPluginException {
+        // Fallback to dart:io HttpClient in tests / non-Android hosts
+      } on PlatformException catch (e) {
+        throw HttpException(e.message ?? e.code, uri: uri);
+      }
+    }
+
+    final req = await _http.openUrl(method, uri).timeout(timeout);
+    req.followRedirects = false;
+    headers.forEach((k, v) => req.headers.set(k, v));
+    req.headers.set(HttpHeaders.connectionHeader, 'close');
+    if (bodyBytes != null) {
+      req.contentLength = bodyBytes.length;
+      req.add(bodyBytes);
+    }
+
+    final res = await req.close().timeout(timeout);
+    final collected = <int>[];
+    await for (final chunk in res.timeout(timeout)) {
+      collected.addAll(chunk);
+    }
+    final rawSetCookies = <String>[
+      ...?res.headers[HttpHeaders.setCookieHeader],
+      ...res.cookies.map((c) => '${c.name}=${c.value}'),
+    ];
+    return _TransportResult(
+      statusCode: res.statusCode,
+      bodyBytes: Uint8List.fromList(collected),
+      setCookies: rawSetCookies,
+      location: res.headers.value(HttpHeaders.locationHeader) ?? '',
+    );
+  }
 
   Future<_HttpReply> _rawRequest(
     String method,
@@ -163,134 +247,148 @@ class Dg8045Client implements RouterClient {
     Duration timeout = const Duration(seconds: 20),
     int redirectDepth = 0,
   }) async {
-    final uri = Uri.parse('$_baseUrl$path');
+    final normalizedPath = path.startsWith('/') ? path : '/$path';
+    final uri = Uri.parse('$_baseUrl$normalizedPath');
+    final isApi = normalizedPath.startsWith('/api/');
+
+    final headers = <String, String>{
+      'User-Agent':
+          'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+      'Accept': isApi
+          ? 'application/json, text/javascript, */*; q=0.01'
+          : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    };
+    if (isApi) {
+      headers['X-Requested-With'] = 'XMLHttpRequest';
+      headers['Referer'] = '$_baseUrl$_adminPage';
+    }
+    if (_cookies.isNotEmpty) {
+      headers['Cookie'] =
+          _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+    }
+    Uint8List? bodyBytes;
+    if (body != null) {
+      headers['Content-Type'] =
+          contentType ?? 'application/json; charset=UTF-8';
+      bodyBytes = Uint8List.fromList(utf8.encode(body));
+    }
+
     try {
-      final req = await _http.openUrl(method, uri).timeout(timeout);
-      req.followRedirects = false;
-      req.headers.set(HttpHeaders.acceptHeader,
-          'application/json, text/javascript, */*; q=0.01');
-      req.headers.set('X-Requested-With', 'XMLHttpRequest');
-      req.headers.set(HttpHeaders.refererHeader, '$_baseUrl$_adminPage');
-      req.headers.set(
-        HttpHeaders.userAgentHeader,
-        'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36',
+      final res = await _sendViaNativeOrDart(
+        uri: uri,
+        method: method,
+        headers: headers,
+        bodyBytes: bodyBytes,
+        timeout: timeout,
       );
-      if (_cookies.isNotEmpty) {
-        final cookieHeader =
-            _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
-        req.headers.set(HttpHeaders.cookieHeader, cookieHeader);
-      }
-      if (body != null) {
-        req.headers.set(
-          HttpHeaders.contentTypeHeader,
-          contentType ?? 'application/json; charset=UTF-8',
+      _storeSetCookies(res.setCookies);
+      final text = utf8.decode(res.bodyBytes, allowMalformed: true);
+
+      // Follow HTTP 301/302/303/307 redirects on HTML pages (e.g. HTTP->HTTPS or / -> /html/index.html)
+      if ((res.statusCode == 301 ||
+              res.statusCode == 302 ||
+              res.statusCode == 303 ||
+              res.statusCode == 307) &&
+          redirectDepth < 4 &&
+          !isApi &&
+          res.location.isNotEmpty) {
+        final target = uri.resolve(res.location);
+        _baseUrl =
+            '${target.scheme}://${target.host}${target.hasPort ? ':${target.port}' : ''}';
+        final nextPath = target.path.isEmpty
+            ? '/'
+            : '${target.path}${target.hasQuery ? '?${target.query}' : ''}';
+        _log(method, normalizedPath, 'Redirect -> $target',
+            statusCode: res.statusCode);
+        return await _rawRequest(
+          'GET',
+          nextPath,
+          timeout: timeout,
+          redirectDepth: redirectDepth + 1,
         );
-        final bytes = utf8.encode(body);
-        req.contentLength = bytes.length;
-        req.add(bytes);
       }
 
-      final res = await req.close().timeout(timeout);
-      for (final c in res.cookies) {
-        if (c.value.isNotEmpty) {
-          _cookies[c.name] = c.value;
-        }
-      }
-      // Also parse raw set-cookie headers in case router uses non-standard format
-      final rawSetCookies = res.headers[HttpHeaders.setCookieHeader];
-      if (rawSetCookies != null) {
-        for (final header in rawSetCookies) {
-          final firstPart = header.split(';').first.trim();
-          final eq = firstPart.indexOf('=');
-          if (eq > 0) {
-            final k = firstPart.substring(0, eq).trim();
-            final v = firstPart.substring(eq + 1).trim();
-            if (v.isNotEmpty) _cookies[k] = v;
-          }
-        }
-      }
-
-      final text = await res.transform(utf8.decoder).join().timeout(timeout);
-
-      // Follow same-host HTTP->HTTPS redirect on root page automatically
-      if ((res.statusCode == 301 || res.statusCode == 302) &&
-          redirectDepth < 2 &&
-          path == '/') {
-        final loc = res.headers.value(HttpHeaders.locationHeader);
-        if (loc != null && loc.startsWith('https://')) {
-          final target = Uri.parse(loc);
-          _baseUrl =
-              '${target.scheme}://${target.host}${target.hasPort ? ':${target.port}' : ''}';
-          _log(method, path, 'Redirected to $_baseUrl',
-              statusCode: res.statusCode);
-          return await _rawRequest(
-            method,
-            target.path.isEmpty ? '/' : target.path,
-            body: body,
-            contentType: contentType,
-            timeout: timeout,
-            redirectDepth: redirectDepth + 1,
-          );
-        }
-      }
-
+      final preview =
+          text.replaceAll(RegExp(r'\s+'), ' ').trim();
       _log(
         method,
-        path,
-        text.length > 120 ? '${text.substring(0, 120)}...' : text,
+        '$_baseUrl$normalizedPath',
+        preview.length > 140 ? '${preview.substring(0, 140)}...' : preview,
         statusCode: res.statusCode,
         isError: res.statusCode >= 400,
       );
       return _HttpReply(statusCode: res.statusCode, text: text);
     } on SocketException catch (e) {
-      _log(method, path, 'SocketException: ${e.message}', isError: true);
-      throw const RouterException(
+      _log(method, '$_baseUrl$normalizedPath', 'SocketException: ${e.message}',
+          isError: true);
+      throw RouterException(
         code: RouterErrorCode.unreachable,
         messageEn:
-            'Cannot reach the router. Make sure you are connected to the router Wi-Fi and check the IP address (usually 192.168.1.1).',
+            'Cannot reach $_baseUrl (${e.message}). Make sure you are connected to router Wi-Fi.',
         messageAr:
-            'تعذر الوصول للراوتر. تأكد من اتصالك بشبكة الواي فاي الخاصة بالراوتر وتأكد من عنوان الـ IP (عادة 192.168.1.1).',
+            'تعذر الوصول للراوتر على $_baseUrl (${e.message}). تأكد من اتصالك بشبكة واي فاي الراوتر.',
       );
     } on TimeoutException {
-      _log(method, path, 'Timeout', isError: true);
+      _log(method, '$_baseUrl$normalizedPath', 'Timeout', isError: true);
       throw const RouterException(
         code: RouterErrorCode.unreachable,
         messageEn: 'Router took too long to respond. Please try again.',
         messageAr: 'الراوتر لم يستجب في الوقت المحدد. حاول مرة أخرى.',
       );
-    } on HandshakeException catch (e) {
-      _log(method, path, 'TLS HandshakeException: ${e.message}', isError: true);
-      throw const RouterException(
+    } on IOException catch (e) {
+      _log(method, '$_baseUrl$normalizedPath', 'IOException: $e',
+          isError: true);
+      throw RouterException(
         code: RouterErrorCode.unreachable,
-        messageEn: 'Secure connection to router failed.',
-        messageAr: 'فشل الاتصال الآمن بالراوتر.',
+        messageEn: 'Connection error to $_baseUrl: $e',
+        messageAr: 'خطأ في الاتصال بالراوتر ($_baseUrl): $e',
       );
     }
   }
 
   Future<void> _loadCsrf(String path) async {
-    final reply = await _rawRequest('GET', path);
-    final extracted = extractCsrfFromHtml(reply.text);
-    if (extracted != null) {
-      _csrfParam = extracted.param;
-      _csrfToken = extracted.token;
-      return;
-    }
-    if (path != '/html/index.html') {
-      final fallback = await _rawRequest('GET', '/html/index.html');
-      final extracted2 = extractCsrfFromHtml(fallback.text);
-      if (extracted2 != null) {
-        _csrfParam = extracted2.param;
-        _csrfToken = extracted2.token;
+    final pathsToTry = <String>[
+      path,
+      if (path != '/html/index.html') '/html/index.html',
+      if (path != '/index.html') '/index.html',
+    ];
+    String lastSnippet = '';
+    for (final p in pathsToTry) {
+      final reply = await _rawRequest('GET', p);
+      final extracted = extractCsrfFromHtml(reply.text);
+      if (extracted != null) {
+        _csrfParam = extracted.param;
+        _csrfToken = extracted.token;
         return;
       }
+      // Follow HTML meta-refresh or JS redirect if root page is a stub
+      final metaRedirect = RegExp(
+        r'''url\s*=\s*['"]?([^'">\s]+)''',
+        caseSensitive: false,
+      ).firstMatch(reply.text);
+      if (metaRedirect != null) {
+        final next = metaRedirect.group(1)!;
+        if (next != p) {
+          final r2 = await _rawRequest('GET', next);
+          final ex2 = extractCsrfFromHtml(r2.text);
+          if (ex2 != null) {
+            _csrfParam = ex2.param;
+            _csrfToken = ex2.token;
+            return;
+          }
+        }
+      }
+      if (lastSnippet.isEmpty && reply.text.trim().isNotEmpty) {
+        final cleaned = reply.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+        lastSnippet = cleaned.length > 90 ? cleaned.substring(0, 90) : cleaned;
+      }
     }
-    throw const RouterException(
+    throw RouterException(
       code: RouterErrorCode.unsupported,
       messageEn:
-          'Could not find Huawei DG8045 security token on this address. Verify this is a DG8045/HG630/HG633 router.',
+          'Could not find Huawei DG8045 CSRF token at $_baseUrl. Response: $lastSnippet',
       messageAr:
-          'لم يتم العثور على رمز الأمان الخاص براوتر Huawei DG8045. تأكد من عنوان الراوتر أو الموديل.',
+          'تم الوصول للراوتر على $_baseUrl لكن لم يُعثر على رمز الأمان (CSRF). اضغط "تفاصيل التشخيص" لمراجعة الرد.',
     );
   }
 
@@ -354,7 +452,8 @@ class Dg8045Client implements RouterClient {
     if (res.statusCode >= 300) {
       throw RouterException(
         code: RouterErrorCode.unsupported,
-        messageEn: 'Router endpoint $path is not available (HTTP ${res.statusCode}).',
+        messageEn:
+            'Router endpoint $path is not available (HTTP ${res.statusCode}).',
         messageAr: 'هذه الميزة غير مدعومة في إصدار السوفت وير الحالي ($path).',
       );
     }
@@ -439,10 +538,11 @@ class Dg8045Client implements RouterClient {
     }
     if (lastErr != null) {
       if (lastErr is RouterException) throw lastErr;
-      throw const RouterException(
+      _log('LOGIN', _baseUrl, 'Unexpected error: $lastErr', isError: true);
+      throw RouterException(
         code: RouterErrorCode.unreachable,
-        messageEn: 'Unable to reach router at this IP address.',
-        messageAr: 'تعذر الاتصال بالراوتر على هذا العنوان.',
+        messageEn: 'Unable to reach router at $_baseUrl: $lastErr',
+        messageAr: 'تعذر الاتصال بالراوتر على $_baseUrl ($lastErr).',
       );
     }
 
@@ -1187,6 +1287,20 @@ class Dg8045Client implements RouterClient {
     if (v is num) return v.toDouble();
     return double.tryParse(v.toString().trim());
   }
+}
+
+class _TransportResult {
+  final int statusCode;
+  final Uint8List bodyBytes;
+  final List<String> setCookies;
+  final String location;
+
+  const _TransportResult({
+    required this.statusCode,
+    required this.bodyBytes,
+    required this.setCookies,
+    required this.location,
+  });
 }
 
 class _HttpReply {

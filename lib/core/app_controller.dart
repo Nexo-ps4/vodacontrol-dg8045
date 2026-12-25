@@ -29,6 +29,7 @@ class AppController extends ChangeNotifier {
   RouterSnapshot? _snapshot;
   bool _isBusy = false;
   String? _lastError;
+  List<ApiLogEntry> _lastAttemptLogs = const [];
 
   bool get isArabic => _isArabic;
   bool get isDarkMode => _isDarkMode;
@@ -47,7 +48,8 @@ class AppController extends ChangeNotifier {
   String? get lastError => _lastError;
   RouterSnapshot? get snapshot => _snapshot;
   String get activeBaseUrl => _client?.activeBaseUrl ?? '';
-  List<ApiLogEntry> get apiLogs => _client?.logs ?? const [];
+  List<ApiLogEntry> get apiLogs =>
+      _client != null ? _client!.logs : _lastAttemptLogs;
 
   Future<void> init() async {
     try {
@@ -123,6 +125,7 @@ class AppController extends ChangeNotifier {
   }) async {
     _isBusy = true;
     _lastError = null;
+    _lastAttemptLogs = const [];
     notifyListeners();
 
     try {
@@ -131,6 +134,7 @@ class AppController extends ChangeNotifier {
       _client?.dispose();
       _client = client;
       _snapshot = snap;
+      _lastAttemptLogs = const [];
 
       if (persist) {
         _savedHost = creds.cleanHost;
@@ -149,10 +153,12 @@ class AppController extends ChangeNotifier {
       }
       return null;
     } on RouterException catch (e) {
+      _lastAttemptLogs = List.of(client.logs);
       client.dispose();
       _lastError = e.localized(_isArabic);
       return _lastError;
     } catch (e) {
+      _lastAttemptLogs = List.of(client.logs);
       client.dispose();
       _lastError = e.toString();
       return _lastError;

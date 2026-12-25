@@ -545,6 +545,9 @@ class RouterSnapshot {
   final List<ConnectedDevice> devices;
   final List<WifiSsidConfig> wifiNetworks;
   final DnsConfig dns;
+  final bool has5Ghz;
+  final bool radio24Enabled;
+  final bool radio5Enabled;
   final DateTime fetchedAt;
 
   const RouterSnapshot({
@@ -554,6 +557,9 @@ class RouterSnapshot {
     required this.devices,
     required this.wifiNetworks,
     required this.dns,
+    this.has5Ghz = false,
+    this.radio24Enabled = true,
+    this.radio5Enabled = false,
     required this.fetchedAt,
   });
 
@@ -561,6 +567,14 @@ class RouterSnapshot {
   int get blockedCount => devices.where((d) => d.blocked).length;
   WifiSsidConfig? get primaryWifi =>
       wifiNetworks.isNotEmpty ? wifiNetworks.first : null;
+  WifiSsidConfig? get wifi24 => wifiNetworks
+      .where((w) => w.band != '5')
+      .cast<WifiSsidConfig?>()
+      .firstOrNull;
+  WifiSsidConfig? get wifi5 => wifiNetworks
+      .where((w) => w.band == '5')
+      .cast<WifiSsidConfig?>()
+      .firstOrNull;
 }
 
 class ApiLogEntry {

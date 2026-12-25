@@ -120,9 +120,18 @@ class AppStrings {
   String get enterMacLabel => t('عنوان الـ MAC (مثال: AA:BB:CC:11:22:33)', 'MAC Address (e.g. AA:BB:CC:11:22:33)');
   String get allowedWindow => t('مسموح', 'Allowed');
 
-  // Wi-Fi & Speed Limiter
+  // Wi-Fi, Band Switcher (2.4 / 5 GHz) & Speed Limiter
+  String get bandSwitcherTitle => t('التحويل بين تردد 2.4GHz و 5GHz', '2.4 GHz ↔ 5 GHz Band Switcher');
+  String get band24Only => t('2.4 GHz فقط', '2.4 GHz Only');
+  String get band5Only => t('5 GHz فقط', '5 GHz Only');
+  String get bandDual => t('الاثنين معاً', 'Dual Band');
+  String get bandUpdatedMsg => t('تم تحديث تردد الواي فاي بنجاح', 'Wi-Fi frequency band updated');
+  String get singleBandHardwareNote => t(
+      'ملاحظة: راوتر DG8045 العادي يدعم تردد 2.4GHz فقط من الهاردوير (Single-Band). التحويل لـ 5GHz يعمل تلقائياً على الراوترات ثنائية التردد (Dual-Band).',
+      'Note: Standard DG8045 hardware is Single-Band (2.4 GHz only). 5 GHz switching activates automatically on Dual-Band Huawei routers.');
+  String get applySpeedNowBtn => t('تطبيق السرعة المحددة الآن', 'Apply Selected Speed Now');
   String get wifiMasterTitle => t('تشغيل شبكة الواي فاي', 'Wi-Fi Radio Power');
-  String get wifiMasterSub => t('تشغيل أو إيقاف إشارة الواي فاي 2.4GHz بالكامل', 'Turn 2.4GHz wireless signal on or off');
+  String get wifiMasterSub => t('تشغيل أو إيقاف إشارة الواي فاي بالكامل', 'Turn wireless signal on or off');
   String get ssidSettings => t('إعدادات اسم وباسورد الشبكة', 'Network Name & Password');
   String get ssidName => t('اسم الشبكة (SSID)', 'Network Name (SSID)');
   String get wifiPass => t('كلمة مرور الواي فاي', 'Wi-Fi Password');

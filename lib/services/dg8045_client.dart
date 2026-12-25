@@ -929,6 +929,27 @@ class Dg8045Client implements RouterClient {
     final wifi = await _fetchWifiNetworks();
     final dns = await _fetchDnsConfig();
 
+    final has5g = wifi.any((w) => w.band == '5');
+    var r24 = wifi
+        .where((w) => w.band != '5')
+        .map((w) => w.radioEnabled)
+        .firstOrNull ??
+        true;
+    var r5 = wifi
+        .where((w) => w.band == '5')
+        .map((w) => w.radioEnabled)
+        .firstOrNull ??
+        false;
+
+    try {
+      final radioList = _asList(await _getJson('/api/ntwk/wlanradio'));
+      if (radioList.isNotEmpty) {
+        final r = radioList.first;
+        if (r.containsKey('Enable2G')) r24 = _boolVal(r['Enable2G']);
+        if (r.containsKey('Enable5G')) r5 = _boolVal(r['Enable5G']);
+      }
+    } catch (_) {}
+
     return RouterSnapshot(
       info: info,
       dsl: dsl,
@@ -936,6 +957,9 @@ class Dg8045Client implements RouterClient {
       devices: devices,
       wifiNetworks: wifi,
       dns: dns,
+      has5Ghz: has5g,
+      radio24Enabled: r24,
+      radio5Enabled: r5,
       fetchedAt: DateTime.now(),
     );
   }
@@ -1390,36 +1414,59 @@ class Dg8045Client implements RouterClient {
       );
     }
 
+    final is5g = _str(w['FrequencyBand']) == '5GHz';
     final countryRaw = _str(w['RegulatoryDomain']);
     final country =
         (countryRaw.isEmpty || countryRaw == 'Other') ? 'EG' : countryRaw;
     final wmm = w.containsKey('WMMEnable') ? _boolVal(w['WMMEnable']) : true;
 
-    final Map<String, dynamic> config2g;
-    if (speedRate == 'default' || speedRate == '0') {
-      config2g = {
+    if (is5g) {
+      final config5g = {
         'ID': w['ID'],
         'country': country,
         'power': powerPct,
-        'mode': 'b/g/n',
+        'mode': _str(w['WlanStandard']).isNotEmpty
+            ? _str(w['WlanStandard'])
+            : 'a/n/ac',
         'channel': channel,
         'wmm': wmm,
-        'nmcs': w['X_Wlan11NHtMcs'] ?? 33,
         'nbw': width,
-        'ngi': w['X_Wlan11NGIControl'] ?? 'Auto',
       };
-    } else {
-      // Proven DG8045 / HG630 V2 speed limiting method via 802.11 b/g PHY rate cap
-      config2g = {
-        'ID': w['ID'],
-        'country': country,
-        'power': powerPct,
-        'mode': 'b/g',
-        'channel': channel,
-        'wmm': wmm,
-        'rate': speedRate,
-      };
+      try {
+        await _postJson('/api/ntwk/WlanBasic', {
+          'action': 'SendSettings',
+          'data': {'config5g': config5g},
+        });
+      } on RouterException catch (e) {
+        if (e.code != RouterErrorCode.unreachable) rethrow;
+      }
+      return;
     }
+
+    final isDefault = speedRate == 'default' || speedRate == '0';
+    final isBOnly = ['1', '2', '5.5', '11'].contains(speedRate);
+
+    final Map<String, dynamic> config2g = isDefault
+        ? {
+            'ID': w['ID'],
+            'country': country,
+            'power': powerPct,
+            'mode': 'b/g/n',
+            'channel': channel,
+            'wmm': wmm,
+            'nmcs': w['X_Wlan11NHtMcs'] ?? 33,
+            'nbw': width,
+            'ngi': w['X_Wlan11NGIControl'] ?? 'Auto',
+          }
+        : {
+            'ID': w['ID'],
+            'country': country,
+            'power': powerPct,
+            'mode': isBOnly ? 'b' : 'b/g',
+            'channel': channel,
+            'wmm': wmm,
+            'rate': speedRate,
+          };
 
     try {
       await _postJson('/api/ntwk/WlanBasic', {
@@ -1428,7 +1475,29 @@ class Dg8045Client implements RouterClient {
       });
     } on RouterException catch (e) {
       // Changing Wi-Fi rate/channel temporarily drops the Wi-Fi connection before reply finishes.
-      if (e.code != RouterErrorCode.unreachable) rethrow;
+      if (e.code == RouterErrorCode.unreachable) return;
+      // Some Vodafone DG8045 firmwares reject explicit `rate` and accept `mode: "b"` directly.
+      if (!isDefault && e.code == RouterErrorCode.rejected) {
+        final fallbackCfg = {
+          'ID': w['ID'],
+          'country': country,
+          'power': powerPct,
+          'mode': isBOnly ? 'b' : 'g',
+          'channel': channel,
+          'wmm': wmm,
+        };
+        try {
+          await _postJson('/api/ntwk/WlanBasic', {
+            'action': 'SendSettings',
+            'data': {'config2g': fallbackCfg},
+          });
+          return;
+        } on RouterException catch (e2) {
+          if (e2.code == RouterErrorCode.unreachable) return;
+          rethrow;
+        }
+      }
+      rethrow;
     }
   }
 
@@ -1445,6 +1514,33 @@ class Dg8045Client implements RouterClient {
   }
 
   @override
+  Future<void> setWifiBands({
+    required bool enable24,
+    required bool enable5,
+  }) async {
+    final all = await _fetchWlanRaw();
+    final has5g = all.any((w) => _str(w['FrequencyBand']) == '5GHz');
+    if (enable5 && !has5g) {
+      throw const RouterException(
+        code: RouterErrorCode.unsupported,
+        messageEn:
+            'Your Huawei DG8045 is Single-Band (2.4 GHz hardware only) and does not have a 5 GHz radio.',
+        messageAr:
+            'راوتر DG8045 الحالي أحادي التردد (يدعم 2.4GHz فقط من الهاردوير ولا يحتوي على شريحة 5GHz).',
+      );
+    }
+    final payload = <String, dynamic>{
+      'Enable2G': enable24,
+      if (has5g) 'Enable5G': enable5,
+    };
+    try {
+      await _postJson('/api/ntwk/wlanradio', {'data': payload});
+    } on RouterException catch (e) {
+      if (e.code != RouterErrorCode.unreachable) rethrow;
+    }
+  }
+
+  @override
   Future<void> updateDns({
     required String primaryDns,
     required String secondaryDns,
@@ -1456,6 +1552,9 @@ class Dg8045Client implements RouterClient {
       final updated = Map<String, dynamic>.from(current.raw);
       updated['DNSServerone'] = useIspDefault ? '' : primaryDns.trim();
       updated['DNSServertwo'] = useIspDefault ? '' : secondaryDns.trim();
+      if (updated.containsKey('dnsmode')) {
+        updated['dnsmode'] = useIspDefault ? 'true' : 'false';
+      }
       if (updated.containsKey('DnsRelayEnable')) {
         updated['DnsRelayEnable'] = useIspDefault;
       }

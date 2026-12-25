@@ -39,6 +39,11 @@ abstract class RouterClient {
 
   Future<void> setWifiRadioEnabled(bool enabled);
 
+  Future<void> setWifiBands({
+    required bool enable24,
+    required bool enable5,
+  });
+
   Future<void> updateDns({
     required String primaryDns,
     required String secondaryDns,

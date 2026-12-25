@@ -116,25 +116,28 @@ class DemoRouterClient implements RouterClient {
       maxClients: 32,
     ),
     const WifiSsidConfig(
-      id: 'InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.',
-      band: '2.4',
-      ssid: 'Vodafone_Guest',
+      id: 'InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.',
+      band: '5',
+      ssid: 'Vodafone_Home_5G',
       radioEnabled: true,
-      ssidEnabled: false,
+      ssidEnabled: true,
       hidden: false,
-      password: 'Guest@1234',
-      security: '11i',
-      isolate: true,
-      channel: 6,
+      password: 'Voda@2026!Secure',
+      security: 'WPAand11i',
+      isolate: false,
+      channel: 36,
       width: '20_40',
       powerPct: 100,
-      standard: 'b/g/n',
+      standard: 'a/n/ac',
       maxBitRate: '0',
       country: 'EG',
       wmm: true,
-      maxClients: 8,
+      maxClients: 32,
     ),
   ];
+
+  bool _radio24 = true;
+  bool _radio5 = true;
 
   DnsConfig _dns = const DnsConfig(
     primaryDns: '1.1.1.1',
@@ -189,6 +192,9 @@ class DemoRouterClient implements RouterClient {
       devices: List.unmodifiable(_devices),
       wifiNetworks: List.unmodifiable(_wifi),
       dns: _dns,
+      has5Ghz: true,
+      radio24Enabled: _radio24,
+      radio5Enabled: _radio5,
       fetchedAt: DateTime.now(),
     );
   }
@@ -261,12 +267,14 @@ class DemoRouterClient implements RouterClient {
   }) async {
     await Future<void>.delayed(const Duration(milliseconds: 300));
     final isDefault = speedRate == 'default' || speedRate == '0';
+    final isB = ['1', '2', '5.5', '11'].contains(speedRate);
     _wifi = _wifi.map((w) {
+      if (w.band == '5') return w;
       return w.copyWith(
         channel: channel,
         width: width,
         powerPct: powerPct,
-        standard: isDefault ? 'b/g/n' : 'b/g',
+        standard: isDefault ? 'b/g/n' : (isB ? 'b' : 'b/g'),
         maxBitRate: isDefault ? '0' : speedRate,
       );
     }).toList();
@@ -276,9 +284,22 @@ class DemoRouterClient implements RouterClient {
 
   @override
   Future<void> setWifiRadioEnabled(bool enabled) async {
+    await setWifiBands(enable24: enabled, enable5: enabled && _radio5);
+  }
+
+  @override
+  Future<void> setWifiBands({
+    required bool enable24,
+    required bool enable5,
+  }) async {
     await Future<void>.delayed(const Duration(milliseconds: 250));
-    _wifi = _wifi.map((w) => w.copyWith(radioEnabled: enabled)).toList();
-    _record('POST', '/api/ntwk/wlanradio', 'Enable2G=$enabled');
+    _radio24 = enable24;
+    _radio5 = enable5;
+    _wifi = _wifi.map((w) {
+      return w.copyWith(radioEnabled: w.band == '5' ? enable5 : enable24);
+    }).toList();
+    _record('POST', '/api/ntwk/wlanradio',
+        'Enable2G=$enable24, Enable5G=$enable5');
   }
 
   @override

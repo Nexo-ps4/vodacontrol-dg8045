@@ -1,5 +1,5 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_controller.dart';
 import '../../core/theme.dart';
@@ -54,7 +54,7 @@ class _WifiTabState extends State<WifiTab> {
     _speedRate = SpeedLimitPreset.allValidRates.contains(w.activeSpeedRate)
         ? w.activeSpeedRate
         : 'default';
-    _channel = w.channel.clamp(0, 13);
+    _channel = w.band == '5' ? w.channel : w.channel.clamp(0, 13);
     _width = ['20', '20_40', '40'].contains(w.width) ? w.width : '20_40';
     _powerPct = w.powerPct.clamp(20, 100);
   }
@@ -91,6 +91,18 @@ class _WifiTabState extends State<WifiTab> {
     showVividSnack(context, err ?? s.speedAppliedMsg, isError: err != null);
   }
 
+  Future<void> _switchBands({
+    required bool enable24,
+    required bool enable5,
+  }) async {
+    final s = widget.controller.strings;
+    final err = await widget.controller.runAction(
+      (c) => c.setWifiBands(enable24: enable24, enable5: enable5),
+    );
+    if (!mounted) return;
+    showVividSnack(context, err ?? s.bandUpdatedMsg, isError: err != null);
+  }
+
   @override
   Widget build(BuildContext context) {
     final snap = widget.controller.snapshot!;
@@ -107,6 +119,14 @@ class _WifiTabState extends State<WifiTab> {
     if (_selectedSsidIdx >= networks.length) _selectedSsidIdx = 0;
     final active = networks[_selectedSsidIdx];
     _syncFromNetwork(active);
+
+    final activeBandMode = (snap.radio24Enabled && snap.radio5Enabled)
+        ? 'dual'
+        : snap.radio5Enabled
+            ? '5'
+            : snap.radio24Enabled
+                ? '2.4'
+                : 'off';
 
     return RefreshIndicator(
       color: VividPalette.crimson,
@@ -127,7 +147,7 @@ class _WifiTabState extends State<WifiTab> {
         children: [
           // 1. Master Wi-Fi Radio Switch
           VividGradientCard(
-            gradient: active.radioEnabled
+            gradient: (snap.radio24Enabled || snap.radio5Enabled)
                 ? VividPalette.emeraldGradient
                 : VividPalette.amberGradient,
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
@@ -140,7 +160,7 @@ class _WifiTabState extends State<WifiTab> {
                     borderRadius: BorderRadius.circular(14),
                   ),
                   child: Icon(
-                    active.radioEnabled
+                    (snap.radio24Enabled || snap.radio5Enabled)
                         ? Icons.wifi_rounded
                         : Icons.wifi_off_rounded,
                     color: Colors.white,
@@ -171,7 +191,7 @@ class _WifiTabState extends State<WifiTab> {
                   ),
                 ),
                 Switch.adaptive(
-                  value: active.radioEnabled,
+                  value: snap.radio24Enabled || snap.radio5Enabled,
                   activeThumbColor: Colors.white,
                   activeTrackColor: Colors.white.withValues(alpha: 0.35),
                   onChanged: widget.controller.isBusy
@@ -195,180 +215,102 @@ class _WifiTabState extends State<WifiTab> {
           ),
           const SizedBox(height: 18),
 
-          // Multi-SSID Selector (if router has Guest / SSID2)
-          if (networks.length > 1) ...[
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: List.generate(networks.length, (i) {
-                  final n = networks[i];
-                  final selected = i == _selectedSsidIdx;
-                  return Padding(
-                    padding: const EdgeInsetsDirectional.only(end: 8),
-                    child: ChoiceChip(
-                      avatar: Icon(
-                        Icons.wifi_rounded,
-                        size: 16,
-                        color: selected ? VividPalette.crimson : null,
-                      ),
-                      label: Text(
-                          'SSID ${i + 1}: ${n.ssid.isEmpty ? "Guest" : n.ssid}'),
-                      selected: selected,
-                      selectedColor:
-                          VividPalette.crimson.withValues(alpha: 0.22),
-                      labelStyle: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        color: selected ? VividPalette.crimson : null,
-                      ),
-                      onSelected: (_) {
-                        setState(() {
-                          _selectedSsidIdx = i;
-                          _syncFromNetwork(networks[i], force: true);
-                        });
-                      },
-                    ),
-                  );
-                }),
-              ),
+          // 2. 2.4 GHz <-> 5 GHz Band Switcher Card
+          SectionHeader(
+            title: s.bandSwitcherTitle,
+            accent: VividPalette.cyan,
+            trailing: VividBadge(
+              label: snap.has5Ghz ? 'Dual-Band' : '2.4 GHz Only',
+              color: snap.has5Ghz ? VividPalette.cyan : VividPalette.amber,
+              icon: Icons.cell_tower_rounded,
             ),
-            const SizedBox(height: 14),
-          ],
-
-          // 2. SSID & Password Card
-          SectionHeader(title: s.ssidSettings, accent: VividPalette.crimson),
+          ),
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(18),
+              padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (networks.length > 1)
-                    SwitchListTile.adaptive(
-                      contentPadding: EdgeInsets.zero,
-                      value: _ssidEnabled,
-                      activeTrackColor: VividPalette.emerald,
-                      title: Text(
-                        s.t('تفعيل هذه الشبكة', 'Enable this SSID'),
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      onChanged: (v) => setState(() => _ssidEnabled = v),
-                    ),
-                  TextField(
-                    controller: _ssidCtrl,
-                    decoration: InputDecoration(
-                      labelText: s.ssidName,
-                      prefixIcon: const Icon(Icons.wifi_tethering_rounded,
-                          color: VividPalette.crimson),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  if (_security != 'None') ...[
-                    TextField(
-                      controller: _passCtrl,
-                      obscureText: _obscurePass,
-                      textDirection: TextDirection.ltr,
-                      decoration: InputDecoration(
-                        labelText: s.wifiPass,
-                        hintText: active.passwordMasked
-                            ? s.wifiPassMaskedHint
-                            : null,
-                        prefixIcon: const Icon(Icons.key_rounded,
-                            color: VividPalette.cyan),
-                        suffixIcon: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (_passCtrl.text.isNotEmpty)
-                              IconButton(
-                                tooltip: s.copyPassword,
-                                onPressed: () {
-                                  Clipboard.setData(
-                                      ClipboardData(text: _passCtrl.text));
-                                  showVividSnack(context, s.copiedMsg);
-                                },
-                                icon: const Icon(Icons.copy_rounded, size: 19),
-                              ),
-                            IconButton(
-                              onPressed: () =>
-                                  setState(() => _obscurePass = !_obscurePass),
-                              icon: Icon(_obscurePass
-                                  ? Icons.visibility_rounded
-                                  : Icons.visibility_off_rounded),
-                            ),
-                          ],
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _BandModeButton(
+                          label: s.band24Only,
+                          sub: '2.4 GHz',
+                          icon: Icons.wifi_rounded,
+                          color: VividPalette.emerald,
+                          selected: activeBandMode == '2.4',
+                          onTap: widget.controller.isBusy
+                              ? null
+                              : () => _switchBands(
+                                  enable24: true, enable5: false),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 14),
-                  ],
-
-                  DropdownButtonFormField<String>(
-                    initialValue: _security,
-                    decoration: InputDecoration(
-                      labelText: s.securityMode,
-                      prefixIcon: const Icon(Icons.shield_rounded,
-                          color: VividPalette.violet),
-                    ),
-                    items: [
-                      DropdownMenuItem(
-                        value: 'WPAand11i',
-                        child: Text(s.t('WPA/WPA2-PSK (موصى به)',
-                            'WPA/WPA2-PSK (Recommended)')),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _BandModeButton(
+                          label: s.band5Only,
+                          sub: '5 GHz',
+                          icon: Icons.bolt_rounded,
+                          color: VividPalette.cyan,
+                          selected: activeBandMode == '5',
+                          onTap: widget.controller.isBusy
+                              ? null
+                              : () => _switchBands(
+                                  enable24: false, enable5: true),
+                        ),
                       ),
-                      DropdownMenuItem(
-                        value: '11i',
-                        child: Text(s.t('WPA2-PSK فقط (أقوى أمان)',
-                            'WPA2-PSK Only (Strongest)')),
-                      ),
-                      DropdownMenuItem(
-                        value: 'None',
-                        child: Text(
-                            s.t('مفتوحة بدون باسورد', 'Open (No Password)')),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _BandModeButton(
+                          label: s.bandDual,
+                          sub: '2.4 + 5',
+                          icon: Icons.all_inclusive_rounded,
+                          color: VividPalette.violet,
+                          selected: activeBandMode == 'dual',
+                          onTap: widget.controller.isBusy
+                              ? null
+                              : () =>
+                                  _switchBands(enable24: true, enable5: true),
+                        ),
                       ),
                     ],
-                    onChanged: (v) {
-                      if (v != null) setState(() => _security = v);
-                    },
                   ),
-                  const SizedBox(height: 8),
-
-                  SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    value: _hidden,
-                    activeTrackColor: VividPalette.crimson,
-                    secondary: const Icon(Icons.visibility_off_rounded,
-                        color: VividPalette.amber),
-                    title: Text(s.hideSsid,
-                        style: const TextStyle(
-                            fontSize: 13.5, fontWeight: FontWeight.w700)),
-                    onChanged: (v) => setState(() => _hidden = v),
-                  ),
-                  SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    value: _isolate,
-                    activeTrackColor: VividPalette.violet,
-                    secondary: const Icon(Icons.security_rounded,
-                        color: VividPalette.violet),
-                    title: Text(s.apIsolation,
-                        style: const TextStyle(
-                            fontSize: 13.5, fontWeight: FontWeight.w700)),
-                    onChanged: (v) => setState(() => _isolate = v),
-                  ),
-                  const SizedBox(height: 12),
-
-                  FilledButton.icon(
-                    onPressed: widget.controller.isBusy
-                        ? null
-                        : () => _saveSsid(active),
-                    icon: const Icon(Icons.save_rounded),
-                    label: Text(s.saveWifiBtn),
-                  ),
+                  if (!snap.has5Ghz) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(11),
+                      decoration: BoxDecoration(
+                        color: VividPalette.amber.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(13),
+                        border: Border.all(
+                            color: VividPalette.amber.withValues(alpha: 0.4)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.info_outline_rounded,
+                              color: VividPalette.amber, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              s.singleBandHardwareNote,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 22),
+          const SizedBox(height: 20),
 
-          // 3. Vivid Wi-Fi Speed Limiter (DG8045 Quota Saver)
+          // 3. Vivid Internet Speed Limiter (Front & Center with Instant Apply!)
           SectionHeader(
             title: s.speedLimiterTitle,
             accent: VividPalette.violet,
@@ -405,7 +347,7 @@ class _WifiTabState extends State<WifiTab> {
                       crossAxisCount: 2,
                       mainAxisSpacing: 10,
                       crossAxisSpacing: 10,
-                      childAspectRatio: 1.75,
+                      childAspectRatio: 1.72,
                     ),
                     itemCount: SpeedLimitPreset.presets.length,
                     itemBuilder: (ctx, idx) {
@@ -505,12 +447,39 @@ class _WifiTabState extends State<WifiTab> {
                         child: Text(rate == 'default'
                             ? s.t('السرعة الكاملة (Auto / 802.11n)',
                                 'Full Speed (Auto / 802.11n)')
-                            : '$rate Mbps (802.11b/g)'),
+                            : '$rate Mbps (${["1", "2", "5.5", "11"].contains(rate) ? "802.11b" : "802.11b/g"})'),
                       );
                     }).toList(),
                     onChanged: (v) {
                       if (v != null) setState(() => _speedRate = v);
                     },
+                  ),
+                  const SizedBox(height: 14),
+
+                  // Instant Apply Speed Button right inside the Speed card!
+                  Container(
+                    decoration: BoxDecoration(
+                      gradient: VividPalette.violetGradient,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: ElevatedButton.icon(
+                      onPressed: widget.controller.isBusy
+                          ? null
+                          : () => _applySpeedAndRadio(snap.wifi24 ?? active),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.transparent,
+                        shadowColor: Colors.transparent,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 15),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16)),
+                      ),
+                      icon: const Icon(Icons.speed_rounded),
+                      label: Text(
+                        s.applySpeedNowBtn,
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -518,7 +487,177 @@ class _WifiTabState extends State<WifiTab> {
           ),
           const SizedBox(height: 20),
 
-          // 4. Radio Power & Channel Card
+          // Multi-SSID Selector (2.4GHz / 5GHz / Guest)
+          if (networks.length > 1) ...[
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: List.generate(networks.length, (i) {
+                  final n = networks[i];
+                  final selected = i == _selectedSsidIdx;
+                  return Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 8),
+                    child: ChoiceChip(
+                      avatar: Icon(
+                        Icons.wifi_rounded,
+                        size: 16,
+                        color: selected ? VividPalette.crimson : null,
+                      ),
+                      label: Text(
+                          '${n.band}G: ${n.ssid.isEmpty ? "SSID ${i + 1}" : n.ssid}'),
+                      selected: selected,
+                      selectedColor:
+                          VividPalette.crimson.withValues(alpha: 0.22),
+                      labelStyle: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        color: selected ? VividPalette.crimson : null,
+                      ),
+                      onSelected: (_) {
+                        setState(() {
+                          _selectedSsidIdx = i;
+                          _syncFromNetwork(networks[i], force: true);
+                        });
+                      },
+                    ),
+                  );
+                }),
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
+
+          // 4. SSID & Password Card
+          SectionHeader(title: s.ssidSettings, accent: VividPalette.crimson),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (networks.length > 1)
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      value: _ssidEnabled,
+                      activeTrackColor: VividPalette.emerald,
+                      title: Text(
+                        s.t('تفعيل هذه الشبكة', 'Enable this SSID'),
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      onChanged: (v) => setState(() => _ssidEnabled = v),
+                    ),
+                  TextField(
+                    controller: _ssidCtrl,
+                    decoration: InputDecoration(
+                      labelText: s.ssidName,
+                      prefixIcon: const Icon(Icons.wifi_tethering_rounded,
+                          color: VividPalette.crimson),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  if (_security != 'None') ...[
+                    TextField(
+                      controller: _passCtrl,
+                      obscureText: _obscurePass,
+                      textDirection: TextDirection.ltr,
+                      decoration: InputDecoration(
+                        labelText: s.wifiPass,
+                        hintText: active.passwordMasked
+                            ? s.wifiPassMaskedHint
+                            : null,
+                        prefixIcon: const Icon(Icons.key_rounded,
+                            color: VividPalette.cyan),
+                        suffixIcon: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_passCtrl.text.isNotEmpty)
+                              IconButton(
+                                tooltip: s.copyPassword,
+                                onPressed: () {
+                                  Clipboard.setData(
+                                      ClipboardData(text: _passCtrl.text));
+                                  showVividSnack(context, s.copiedMsg);
+                                },
+                                icon: const Icon(Icons.copy_rounded, size: 19),
+                              ),
+                            IconButton(
+                              onPressed: () =>
+                                  setState(() => _obscurePass = !_obscurePass),
+                              icon: Icon(_obscurePass
+                                  ? Icons.visibility_rounded
+                                  : Icons.visibility_off_rounded),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  DropdownButtonFormField<String>(
+                    initialValue: _security,
+                    decoration: InputDecoration(
+                      labelText: s.securityMode,
+                      prefixIcon: const Icon(Icons.shield_rounded,
+                          color: VividPalette.violet),
+                    ),
+                    items: [
+                      DropdownMenuItem(
+                        value: 'WPAand11i',
+                        child: Text(s.t('WPA/WPA2-PSK (موصى به)',
+                            'WPA/WPA2-PSK (Recommended)')),
+                      ),
+                      DropdownMenuItem(
+                        value: '11i',
+                        child: Text(s.t('WPA2-PSK فقط (أقوى أمان)',
+                            'WPA2-PSK Only (Strongest)')),
+                      ),
+                      DropdownMenuItem(
+                        value: 'None',
+                        child: Text(
+                            s.t('مفتوحة بدون باسورد', 'Open (No Password)')),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _security = v);
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    value: _hidden,
+                    activeTrackColor: VividPalette.crimson,
+                    secondary: const Icon(Icons.visibility_off_rounded,
+                        color: VividPalette.amber),
+                    title: Text(s.hideSsid,
+                        style: const TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w700)),
+                    onChanged: (v) => setState(() => _hidden = v),
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    value: _isolate,
+                    activeTrackColor: VividPalette.violet,
+                    secondary: const Icon(Icons.security_rounded,
+                        color: VividPalette.violet),
+                    title: Text(s.apIsolation,
+                        style: const TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w700)),
+                    onChanged: (v) => setState(() => _isolate = v),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: widget.controller.isBusy
+                        ? null
+                        : () => _saveSsid(active),
+                    icon: const Icon(Icons.save_rounded),
+                    label: Text(s.saveWifiBtn),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          // 5. Radio Power & Channel Card
           SectionHeader(title: s.radioAdvancedTitle, accent: VividPalette.cyan),
           Card(
             child: Padding(
@@ -551,7 +690,7 @@ class _WifiTabState extends State<WifiTab> {
                     children: [
                       Expanded(
                         child: DropdownButtonFormField<int>(
-                          initialValue: _channel,
+                          initialValue: _channel.clamp(0, 13),
                           decoration: InputDecoration(labelText: s.channelLabel),
                           items: [
                             DropdownMenuItem(
@@ -586,35 +725,87 @@ class _WifiTabState extends State<WifiTab> {
                     ],
                   ),
                   const SizedBox(height: 16),
-                  Container(
-                    decoration: BoxDecoration(
-                      gradient: VividPalette.violetGradient,
-                      borderRadius: BorderRadius.circular(16),
+                  FilledButton.icon(
+                    onPressed: widget.controller.isBusy
+                        ? null
+                        : () => _applySpeedAndRadio(active),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: VividPalette.cyan,
+                      foregroundColor: const Color(0xFF041A24),
                     ),
-                    child: ElevatedButton.icon(
-                      onPressed: widget.controller.isBusy
-                          ? null
-                          : () => _applySpeedAndRadio(active),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.transparent,
-                        shadowColor: Colors.transparent,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 15),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16)),
-                      ),
-                      icon: const Icon(Icons.bolt_rounded),
-                      label: Text(
-                        s.applySpeedRadioBtn,
-                        style: const TextStyle(fontWeight: FontWeight.w800),
-                      ),
-                    ),
+                    icon: const Icon(Icons.bolt_rounded),
+                    label: Text(s.applySpeedRadioBtn),
                   ),
                 ],
               ),
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _BandModeButton extends StatelessWidget {
+  final String label;
+  final String sub;
+  final IconData icon;
+  final Color color;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  const _BandModeButton({
+    required this.label,
+    required this.sub,
+    required this.icon,
+    required this.color,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+        decoration: BoxDecoration(
+          color: selected
+              ? color.withValues(alpha: 0.24)
+              : color.withValues(alpha: 0.06),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: selected ? color : color.withValues(alpha: 0.28),
+            width: selected ? 2 : 1,
+          ),
+        ),
+        child: Column(
+          children: [
+            Icon(icon, color: color, size: 22),
+            const SizedBox(height: 6),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w900,
+                color: selected ? color : null,
+              ),
+            ),
+            Text(
+              sub,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: color,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

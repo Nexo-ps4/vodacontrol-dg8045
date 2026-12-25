@@ -1,5 +1,6 @@
 import 'package:dg8045_controller/core/app_controller.dart';
 import 'package:dg8045_controller/main.dart';
+import 'package:dg8045_controller/ui/screens/wifi_tab.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -44,9 +45,28 @@ void main() {
     await tester.tap(navTab('Wi-Fi'));
     await tester.pumpAndSettle();
     expect(find.text('Wi-Fi Radio Power'), findsOneWidget);
-    await tester.drag(find.byType(ListView).first, const Offset(0, -500));
-    await tester.pumpAndSettle();
+    expect(find.text('2.4 GHz ↔ 5 GHz Band Switcher'), findsOneWidget);
+    expect(find.text('2.4 GHz Only'), findsOneWidget);
+    expect(find.text('5 GHz Only'), findsOneWidget);
+
+    final wifiScrollable = find
+        .descendant(
+          of: find.byType(WifiTab),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(
+      find.text('Wi-Fi Speed Limiter (Data Saver)'),
+      200,
+      scrollable: wifiScrollable,
+    );
     expect(find.text('Wi-Fi Speed Limiter (Data Saver)'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Apply Selected Speed Now'),
+      200,
+      scrollable: wifiScrollable,
+    );
+    expect(find.text('Apply Selected Speed Now'), findsOneWidget);
 
     await tester.tap(navTab('Network'));
     await tester.pumpAndSettle();

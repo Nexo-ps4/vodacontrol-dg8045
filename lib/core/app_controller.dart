@@ -2,8 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/router_models.dart';
+import '../services/auto_router_client.dart';
 import '../services/demo_router_client.dart';
-import '../services/dg8045_client.dart';
 import '../services/router_client.dart';
 import 'l10n.dart';
 
@@ -16,6 +16,7 @@ class AppController extends ChangeNotifier {
   static const _kUser = 'pref_router_user';
   static const _kPass = 'pref_router_pass';
   static const _kRemember = 'pref_remember_creds';
+  static const _kModel = 'pref_router_model';
 
   bool _isArabic = true;
   bool _isDarkMode = true;
@@ -24,6 +25,7 @@ class AppController extends ChangeNotifier {
   String _savedHost = '192.168.1.1';
   String _savedUser = 'vodafone';
   String _savedPass = '';
+  RouterModel _savedRouterModel = RouterModel.auto;
 
   RouterClient? _client;
   RouterSnapshot? _snapshot;
@@ -37,6 +39,7 @@ class AppController extends ChangeNotifier {
   String get savedHost => _savedHost;
   String get savedUser => _savedUser;
   String get savedPass => _savedPass;
+  RouterModel get savedRouterModel => _savedRouterModel;
 
   Locale get locale => _isArabic ? const Locale('ar') : const Locale('en');
   ThemeMode get themeMode => _isDarkMode ? ThemeMode.dark : ThemeMode.light;
@@ -60,7 +63,22 @@ class AppController extends ChangeNotifier {
       _savedHost = prefs.getString(_kHost) ?? '192.168.1.1';
       _savedUser = prefs.getString(_kUser) ?? 'vodafone';
       _savedPass = _rememberCreds ? (prefs.getString(_kPass) ?? '') : '';
+      final modelName = prefs.getString(_kModel) ?? 'auto';
+      _savedRouterModel = RouterModel.values.firstWhere(
+        (m) => m.name == modelName,
+        orElse: () => RouterModel.auto,
+      );
       notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> setRouterModel(RouterModel model) async {
+    if (_savedRouterModel == model) return;
+    _savedRouterModel = model;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kModel, model.name);
     } catch (_) {}
   }
 
@@ -103,7 +121,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<String?> connectReal(RouterCredentials creds) async {
-    return _connectWithClient(Dg8045Client(), creds, persist: true);
+    return _connectWithClient(AutoRouterClient(), creds, persist: true);
   }
 
   Future<String?> connectDemo() async {
@@ -140,10 +158,12 @@ class AppController extends ChangeNotifier {
         _savedHost = creds.cleanHost;
         _savedUser = creds.username;
         _savedPass = _rememberCreds ? creds.password : '';
+        _savedRouterModel = creds.routerModel;
         try {
           final prefs = await SharedPreferences.getInstance();
           await prefs.setString(_kHost, _savedHost);
           await prefs.setString(_kUser, _savedUser);
+          await prefs.setString(_kModel, _savedRouterModel.name);
           if (_rememberCreds) {
             await prefs.setString(_kPass, _savedPass);
           } else {

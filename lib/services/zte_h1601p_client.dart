@@ -1,0 +1,2014 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
+
+import '../models/router_models.dart';
+import 'router_client.dart';
+
+/// Full HTTP/HTTPS Lua/XML (V9+) driver for the Vodafone Egypt
+/// **ZTE ZXHN H1601P** (Wi-Fi 6 Dual-Band VDSL2) router and sibling ZTE
+/// Home Gateways (H188A / H168N / H267A / H3601P / F670L).
+class ZteH1601pClient implements RouterClient {
+  static const MethodChannel _nativeHttp =
+      MethodChannel('com.vodacontrol.dg8045/http');
+
+  final Duration timeout;
+  final bool useNativeTransport;
+  final HttpClient _http;
+
+  String _baseUrl = 'http://192.168.1.1';
+  RouterCredentials? _creds;
+  final Map<String, String> _cookies = {};
+
+  String _sessionToken = '';
+  String _sessionTmpToken = '';
+  bool _getEncode = false;
+  bool _setEncode = false;
+  bool _integCheck = false;
+  String? _rsaPubKeyPem;
+
+  bool _loggedIn = false;
+  final List<ApiLogEntry> _logs = [];
+
+  // Cached raw ZTE state for safe read-modify-write mutations
+  List<_ZteRadioRaw> _lastRadios = [];
+  _ZteOnOffRaw? _lastOnOff;
+  List<_ZteRfRaw> _lastRfConfigs = [];
+  List<_ZteSsidRaw> _lastSsids = [];
+  Map<String, String> _lastDhcpFields = {};
+  String _lastWanInstId = '';
+  String _lastWanUplink = '1';
+
+  ZteH1601pClient({
+    this.timeout = const Duration(seconds: 12),
+    bool? useNativeTransport,
+  })  : useNativeTransport = useNativeTransport ?? Platform.isAndroid,
+        _http = HttpClient() {
+    _http.connectionTimeout = const Duration(seconds: 8);
+    _http.badCertificateCallback = (cert, host, port) => true;
+  }
+
+  @override
+  bool get isDemo => false;
+
+  @override
+  String get activeBaseUrl => _baseUrl;
+
+  @override
+  List<ApiLogEntry> get logs => List.unmodifiable(_logs);
+
+  @override
+  void clearLogs() => _logs.clear();
+
+  @override
+  void dispose() {
+    _http.close(force: true);
+  }
+
+  // ─────────────────────────── Pure helpers (unit-tested) ───────────────────────────
+
+  /// ZTE Lua/XML login password hash: lowercase hex SHA-256(password + loginToken).
+  static String computeLoginHash(String password, String loginToken) {
+    return sha256.convert(utf8.encode('$password$loginToken')).toString();
+  }
+
+  /// Extracts `<ajax_response_xml_root>TOKEN</ajax_response_xml_root>` text.
+  static String extractLoginToken(String xml) {
+    final m = RegExp(
+      r'<ajax_response_xml_root[^>]*>\s*([^<\s]+)\s*</ajax_response_xml_root>',
+      caseSensitive: false,
+    ).firstMatch(xml);
+    if (m != null) return m.group(1)!.trim();
+    final fallback = RegExp(r'>([A-Za-z0-9_\-]{4,})<').firstMatch(xml);
+    return fallback?.group(1)?.trim() ?? '';
+  }
+
+  /// Parses all `<Instance>...</Instance>` blocks inside a named ZTE XML object tag
+  /// (e.g. `OBJ_WLANAP_ID`), returning a list of `ParaName -> ParaValue` maps.
+  static List<Map<String, String>> parseXmlObject(
+      String xml, String objectTag) {
+    final blockRe = RegExp(
+      '<$objectTag[^>]*>([\\s\\S]*?)</$objectTag>',
+      caseSensitive: false,
+    );
+    final block = blockRe.firstMatch(xml);
+    if (block == null) return const [];
+    return parseXmlInstances(block.group(1)!);
+  }
+
+  /// Parses `<Instance>` blocks from an XML fragment into maps.
+  static List<Map<String, String>> parseXmlInstances(String fragment) {
+    final instRe =
+        RegExp(r'<Instance>([\s\S]*?)</Instance>', caseSensitive: false);
+    final pairRe = RegExp(
+      r'<ParaName>([^<]*)</ParaName>\s*<ParaValue>([\s\S]*?)</ParaValue>',
+      caseSensitive: false,
+    );
+    final out = <Map<String, String>>[];
+    for (final m in instRe.allMatches(fragment)) {
+      final map = <String, String>{};
+      for (final p in pairRe.allMatches(m.group(1)!)) {
+        final k = _decodeXmlEntities(p.group(1)!.trim());
+        final v = _decodeXmlEntities(p.group(2)!.trim());
+        map[k] = v;
+      }
+      if (map.isNotEmpty) out.add(map);
+    }
+    return out;
+  }
+
+  /// Extracts any `<encode>Field1,Field2</encode>` field names from ZTE XML.
+  static Set<String> extractEncodedFields(String xml) {
+    final m = RegExp(r'<encode>([^<]+)</encode>', caseSensitive: false)
+        .firstMatch(xml);
+    if (m == null) return const {};
+    return m
+        .group(1)!
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+  }
+
+  /// Extracts `_sessionTOKEN` and `_sessionTmpToken` from ZTE HTML/JS/XML.
+  static ({String? sessionToken, String? tmpToken}) extractTokensFromText(
+      String body) {
+    String? st;
+    String? tmp;
+    final m1 = RegExp(
+      r'''_sessionTOKEN\s*[:=]\s*["']([^"']+)["']''',
+    ).firstMatch(body);
+    if (m1 != null) st = m1.group(1);
+
+    final m1x = RegExp(r'<_sessionTOKEN>([^<]+)</_sessionTOKEN>')
+        .firstMatch(body);
+    if (st == null && m1x != null) st = m1x.group(1)?.trim();
+
+    final m2 = RegExp(
+      r'''_sessionTmpToken\s*[:=]\s*["']([^"']+)["']''',
+    ).firstMatch(body);
+    if (m2 != null) tmp = m2.group(1);
+
+    return (sessionToken: st, tmpToken: tmp);
+  }
+
+  /// Checks if a ZTE XML payload reports `SessionTimeout`.
+  static bool isSessionTimeout(String body) {
+    return body.contains('SessionTimeout') ||
+        body.contains('<IF_ERRORSTR>SessionTimeout</IF_ERRORSTR>');
+  }
+
+  /// Extracts a non-SUCC `<IF_ERRORSTR>` message if present.
+  static String? extractXmlError(String body) {
+    final m = RegExp(r'<IF_ERRORSTR>([^<]+)</IF_ERRORSTR>',
+            caseSensitive: false)
+        .firstMatch(body);
+    if (m == null) return null;
+    final val = m.group(1)!.trim();
+    if (val.isEmpty ||
+        val.toUpperCase() == 'SUCC' ||
+        val.toUpperCase() == 'SUCCESS' ||
+        val == '0') {
+      return null;
+    }
+    return val;
+  }
+
+  /// JS `encodeURIComponent`-compatible form serializer matching ZTE's `Check` hash.
+  static String encodeZteForm(List<MapEntry<String, String>> fields) {
+    return fields
+        .map((e) =>
+            '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent(e.value)}')
+        .join('&');
+  }
+
+  static String _decodeXmlEntities(String s) {
+    return s
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&apos;', "'")
+        .replaceAll('&#39;', "'");
+  }
+
+  static String normalizeMac(String mac) {
+    final hex = mac.replaceAll(RegExp(r'[^0-9a-fA-F]'), '').toUpperCase();
+    if (hex.length != 12) return mac.toUpperCase();
+    return List.generate(6, (i) => hex.substring(i * 2, i * 2 + 2)).join(':');
+  }
+
+  // ─────────────────────────── Shell crypto detection ───────────────────────────
+
+  void _inspectShellHtml(String html) {
+    final tk = extractTokensFromText(html);
+    if (tk.sessionToken != null && tk.sessionToken!.isNotEmpty) {
+      _sessionToken = tk.sessionToken!;
+    }
+    if (tk.tmpToken != null && tk.tmpToken!.isNotEmpty) {
+      _sessionTmpToken = tk.tmpToken!;
+    }
+
+    // Extract RSA SPKI public key if embedded
+    final pemMatch = RegExp(
+      r'-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----',
+    ).firstMatch(html);
+    if (pemMatch != null) {
+      _rsaPubKeyPem = pemMatch.group(0)!.replaceAll(r'\n', '\n');
+    }
+
+    // Parse commConf = JSON.parse('...')
+    for (final pattern in [
+      RegExp(r"commConf\s*=\s*JSON\.parse\('([^']+)'\)"),
+      RegExp(r'commConf\s*=\s*JSON\.parse\("([^"]+)"\)'),
+    ]) {
+      final m = pattern.firstMatch(html);
+      if (m != null) {
+        try {
+          final map = jsonDecode(m.group(1)!) as Map<String, dynamic>;
+          _getEncode = map['getEncode'] == true;
+          _setEncode = map['setEncode'] == true;
+          _integCheck = map['IntegCheck'] == true;
+          return;
+        } catch (_) {}
+      }
+    }
+
+    // If explicit crypto JS markers exist without commConf JSON
+    if (pemMatch != null ||
+        html.contains('asyEncode') ||
+        html.contains('encodeParaValue')) {
+      _getEncode = html.contains('getEncode') ? true : _getEncode;
+      _setEncode = html.contains('setEncode') ? true : _setEncode;
+      _integCheck = html.contains('IntegCheck') ? true : _integCheck;
+    }
+  }
+
+  Future<String> _maybeDecryptField(String value, bool encoded) async {
+    if (!encoded || value.isEmpty || _sessionTmpToken.isEmpty) return value;
+    if (useNativeTransport) {
+      try {
+        final dec = await _nativeHttp.invokeMethod<String>('zteAesDecrypt', {
+          'ciphertext': value,
+          'token': _sessionTmpToken,
+        });
+        if (dec != null && dec.isNotEmpty) return dec;
+      } catch (_) {}
+    }
+    return value;
+  }
+
+  Future<({String value, String? encodeKey})> _maybeEncryptField(
+      String plain, bool shouldEncode) async {
+    if (!shouldEncode || !_setEncode || plain.isEmpty) {
+      return (value: plain, encodeKey: null);
+    }
+    if (useNativeTransport) {
+      try {
+        final res = await _nativeHttp
+            .invokeMethod<Map<Object?, Object?>>('zteAesEncryptAndWrap', {
+          'plaintext': plain,
+          'rsaPubKeyPem': _rsaPubKeyPem,
+        });
+        if (res != null) {
+          final ct = (res['ciphertext'] ?? '').toString();
+          final enc = (res['encode'] ?? '').toString();
+          if (ct.isNotEmpty && enc.isNotEmpty) {
+            return (value: ct, encodeKey: enc);
+          }
+        }
+      } catch (_) {}
+    }
+    return (value: plain, encodeKey: null);
+  }
+
+  Future<String?> _computeCheckHeader(String body) async {
+    if (!_integCheck || !useNativeTransport) return null;
+    try {
+      final digestHex = sha256.convert(utf8.encode(body)).toString();
+      return await _nativeHttp.invokeMethod<String>('zteRsaEncrypt', {
+        'plaintext': digestHex,
+        'rsaPubKeyPem': _rsaPubKeyPem,
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ─────────────────────────── HTTP Transport ───────────────────────────
+
+  void _recordLog(String method, String path, int? status, String summary) {
+    _logs.insert(
+      0,
+      ApiLogEntry(
+        timestamp: DateTime.now(),
+        method: method,
+        path: path,
+        statusCode: status,
+        summary: summary.length > 260 ? '${summary.substring(0, 260)}...' : summary,
+      ),
+    );
+    if (_logs.length > 80) _logs.removeLast();
+  }
+
+  String _cookieHeader() =>
+      _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+
+  void _absorbSetCookies(Iterable<String> rawHeaders) {
+    for (final raw in rawHeaders) {
+      final firstPart = raw.split(';').first.trim();
+      final idx = firstPart.indexOf('=');
+      if (idx <= 0) continue;
+      final name = firstPart.substring(0, idx).trim();
+      final val = firstPart.substring(idx + 1).trim();
+      if (name.isEmpty) continue;
+      if (val.isEmpty || val.toLowerCase() == 'deleted') {
+        _cookies.remove(name);
+      } else {
+        _cookies[name] = val;
+      }
+    }
+  }
+
+  Future<({int status, String body, String location})> _rawRequest(
+    String method,
+    String path, {
+    String? formBody,
+    Map<String, String>? extraHeaders,
+    Duration? customTimeout,
+  }) async {
+    final uri = path.startsWith('http://') || path.startsWith('https://')
+        ? Uri.parse(path)
+        : Uri.parse('$_baseUrl$path');
+    final effTimeout = customTimeout ?? timeout;
+
+    final headers = <String, String>{
+      'Accept': 'application/xml, text/xml, application/json, text/html, */*',
+      'User-Agent':
+          'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36',
+      'Referer': '$_baseUrl/',
+      'Origin': _baseUrl,
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    final cookieStr = _cookieHeader();
+    if (cookieStr.isNotEmpty) headers['Cookie'] = cookieStr;
+    if (formBody != null) {
+      headers['Content-Type'] =
+          'application/x-www-form-urlencoded; charset=UTF-8';
+    }
+    if (extraHeaders != null) headers.addAll(extraHeaders);
+
+    if (useNativeTransport) {
+      try {
+        final raw = await _nativeHttp
+            .invokeMethod<Map<Object?, Object?>>('request', {
+          'url': uri.toString(),
+          'method': method,
+          'headers': headers,
+          'body': formBody != null ? Uint8List.fromList(utf8.encode(formBody)) : null,
+          'timeoutMs': effTimeout.inMilliseconds,
+        }).timeout(effTimeout + const Duration(seconds: 2));
+
+        final status = (raw?['statusCode'] as int?) ?? 0;
+        final bytes = raw?['body'] as Uint8List? ?? Uint8List(0);
+        final bodyStr = utf8.decode(bytes, allowMalformed: true);
+        final setCookies =
+            (raw?['setCookies'] as List?)?.map((e) => e.toString()) ?? const [];
+        final location = (raw?['location'] ?? '').toString();
+        _absorbSetCookies(setCookies);
+        _recordLog(method, path, status, bodyStr.replaceAll('\n', ' '));
+        return (status: status, body: bodyStr, location: location);
+      } on PlatformException catch (e) {
+        final msg = e.message ?? e.code;
+        _recordLog(method, path, null, msg);
+        throw RouterException(
+          code: RouterErrorCode.unreachable,
+          messageEn: 'Cannot reach ZTE router at $_baseUrl ($msg).',
+          messageAr: 'تعذر الاتصال براوتر ZTE على $_baseUrl ($msg).',
+        );
+      } on TimeoutException {
+        _recordLog(method, path, null, 'Timeout');
+        throw RouterException(
+          code: RouterErrorCode.unreachable,
+          messageEn: 'Connection to ZTE router ($_baseUrl) timed out.',
+          messageAr: 'انتهت مهلة الاتصال براوتر ZTE ($_baseUrl).',
+        );
+      }
+    }
+
+    // Dart HttpClient path (unit tests & non-Android platforms)
+    try {
+      final req = await _http.openUrl(method, uri).timeout(effTimeout);
+      req.followRedirects = false;
+      headers.forEach((k, v) => req.headers.set(k, v));
+      if (formBody != null) {
+        final bytes = utf8.encode(formBody);
+        req.contentLength = bytes.length;
+        req.add(bytes);
+      }
+      final resp = await req.close().timeout(effTimeout);
+      final bytes = await resp.fold<List<int>>([], (a, b) => a..addAll(b));
+      final bodyStr = utf8.decode(bytes, allowMalformed: true);
+      final setCookies = resp.headers[HttpHeaders.setCookieHeader] ?? const [];
+      final location = resp.headers.value(HttpHeaders.locationHeader) ?? '';
+      _absorbSetCookies(setCookies);
+      _recordLog(method, path, resp.statusCode, bodyStr.replaceAll('\n', ' '));
+      return (status: resp.statusCode, body: bodyStr, location: location);
+    } on TimeoutException {
+      _recordLog(method, path, null, 'Timeout');
+      throw RouterException(
+        code: RouterErrorCode.unreachable,
+        messageEn: 'Connection to ZTE router ($_baseUrl) timed out.',
+        messageAr: 'انتهت مهلة الاتصال براوتر ZTE ($_baseUrl).',
+      );
+    } on SocketException catch (e) {
+      _recordLog(method, path, null, e.message);
+      throw RouterException(
+        code: RouterErrorCode.unreachable,
+        messageEn: 'Cannot reach ZTE router at $_baseUrl (${e.message}).',
+        messageAr: 'تعذر الاتصال براوتر ZTE على $_baseUrl (${e.message}).',
+      );
+    }
+  }
+
+  // ─────────────────────────── Scheme Probing & Detection ───────────────────────────
+
+  /// Non-destructive probe to detect whether [host] is a ZTE Lua/XML router.
+  static Future<({bool isZte, String? baseUrl})> probeHost(
+    String rawHost, {
+    bool? useNativeTransport,
+  }) async {
+    final probeClient = ZteH1601pClient(
+      timeout: const Duration(seconds: 4),
+      useNativeTransport: useNativeTransport,
+    );
+    try {
+      final candidates = _buildCandidates(rawHost);
+      for (final base in candidates) {
+        probeClient._baseUrl = base;
+        try {
+          final entry = await probeClient._rawRequest(
+            'GET',
+            '/?_type=loginData&_tag=login_entry',
+            customTimeout: const Duration(seconds: 4),
+          );
+          if (entry.status >= 300 &&
+              entry.status < 400 &&
+              entry.location.startsWith('http')) {
+            final redirUri = Uri.tryParse(entry.location);
+            if (redirUri != null) {
+              probeClient._baseUrl =
+                  '${redirUri.scheme}://${redirUri.authority}';
+            }
+          }
+          if (entry.status == 200 &&
+              (entry.body.contains('sess_token') ||
+                  entry.body.contains('lockingTime') ||
+                  entry.body.contains('login_need_refresh'))) {
+            return (isZte: true, baseUrl: probeClient._baseUrl);
+          }
+
+          final root = await probeClient._rawRequest(
+            'GET',
+            '/',
+            customTimeout: const Duration(seconds: 4),
+          );
+          final low = root.body.toLowerCase();
+          if (root.status == 200 &&
+              (low.contains('frm_username') ||
+                  low.contains('_sessiontmptoken') ||
+                  low.contains('zxhn') ||
+                  low.contains('h1601') ||
+                  low.contains('h188a') ||
+                  low.contains('login_entry'))) {
+            return (isZte: true, baseUrl: probeClient._baseUrl);
+          }
+          if (root.status == 200 &&
+              (low.contains('csrf_param') ||
+                  low.contains('huawei') ||
+                  low.contains('dg8045') ||
+                  low.contains('index_username'))) {
+            return (isZte: false, baseUrl: probeClient._baseUrl);
+          }
+        } catch (_) {
+          // try next candidate scheme
+        }
+      }
+      return (isZte: false, baseUrl: null);
+    } finally {
+      probeClient.dispose();
+    }
+  }
+
+  static List<String> _buildCandidates(String rawHost) {
+    final clean = rawHost.trim().replaceAll(RegExp(r'/$'), '');
+    if (clean.startsWith('http://') || clean.startsWith('https://')) {
+      return [clean];
+    }
+    // Try HTTPS first (modern ZTE V9+ / Vodafone 2026) then HTTP
+    return ['https://$clean', 'http://$clean'];
+  }
+
+  // ─────────────────────────── Authentication ───────────────────────────
+
+  @override
+  Future<void> login(RouterCredentials credentials) async {
+    _creds = credentials;
+    _cookies.clear();
+    _sessionToken = '';
+    _sessionTmpToken = '';
+    _loggedIn = false;
+
+    final candidates = _buildCandidates(credentials.cleanHost);
+    RouterException? lastErr;
+
+    for (final base in candidates) {
+      _baseUrl = base;
+      try {
+        await _loginOnCurrentBase(credentials);
+        _loggedIn = true;
+        return;
+      } on RouterException catch (e) {
+        lastErr = e;
+        if (e.code == RouterErrorCode.badCredentials ||
+            e.code == RouterErrorCode.locked ||
+            e.code == RouterErrorCode.sessionBusy) {
+          rethrow;
+        }
+      }
+    }
+
+    throw lastErr ??
+        RouterException(
+          code: RouterErrorCode.unreachable,
+          messageEn: 'Cannot connect to ZTE router at ${credentials.cleanHost}.',
+          messageAr: 'تعذر الاتصال براوتر ZTE على ${credentials.cleanHost}.',
+        );
+  }
+
+  Future<void> _loginOnCurrentBase(RouterCredentials creds) async {
+    // 1. Fetch shell `/` to detect commConf, RSA pubkey, or redirect
+    final root = await _rawRequest(
+      'GET',
+      '/',
+      customTimeout: const Duration(seconds: 6),
+    );
+    if (root.status >= 300 &&
+        root.status < 400 &&
+        root.location.startsWith('http')) {
+      final redir = Uri.tryParse(root.location);
+      if (redir != null) {
+        _baseUrl = '${redir.scheme}://${redir.authority}';
+        final root2 = await _rawRequest('GET', '/');
+        _inspectShellHtml(root2.body);
+      }
+    } else {
+      _inspectShellHtml(root.body);
+    }
+
+    // 2. GET login_entry -> sess_token + lockout status
+    final entry = await _rawRequest('GET', '/?_type=loginData&_tag=login_entry');
+    if (entry.status != 200 || !entry.body.trim().startsWith('{')) {
+      // Non-standard ZTE firmware -> try WebView fallback on Android
+      if (useNativeTransport) {
+        await _loginViaWebView(creds);
+        return;
+      }
+      throw const RouterException(
+        code: RouterErrorCode.unsupported,
+        messageEn: 'Router did not respond with ZTE Lua/XML login API.',
+        messageAr: 'الراوتر لم يستجب ببروتوكول ZTE المتوقع.',
+      );
+    }
+
+    Map<String, dynamic> entryJson;
+    try {
+      entryJson = jsonDecode(entry.body) as Map<String, dynamic>;
+    } catch (_) {
+      if (useNativeTransport) {
+        await _loginViaWebView(creds);
+        return;
+      }
+      throw const RouterException(
+        code: RouterErrorCode.unsupported,
+        messageEn: 'Invalid JSON from ZTE login_entry.',
+        messageAr: 'استجابة غير متوقعة من صفحة دخول راوتر ZTE.',
+      );
+    }
+
+    final lockTime = _asInt(entryJson['lockingTime']);
+    if (lockTime > 0) {
+      throw RouterException(
+        code: RouterErrorCode.locked,
+        waitSeconds: lockTime,
+        messageEn: 'Router login is temporarily locked. Wait ${lockTime}s.',
+        messageAr: 'تم قفل الدخول مؤقتاً. انتظر $lockTime ثانية ثم أعد المحاولة.',
+      );
+    }
+
+    final sessTok = (entryJson['sess_token'] ?? '').toString();
+    if (sessTok.isNotEmpty) _sessionToken = sessTok;
+
+    // 3. GET login_token -> salt
+    final tokResp =
+        await _rawRequest('GET', '/?_type=loginData&_tag=login_token');
+    final loginToken = extractLoginToken(tokResp.body);
+    if (loginToken.isEmpty) {
+      if (useNativeTransport) {
+        await _loginViaWebView(creds);
+        return;
+      }
+      throw const RouterException(
+        code: RouterErrorCode.rejected,
+        messageEn: 'Could not read login salt token from ZTE router.',
+        messageAr: 'تعذر قراءة رمز الأمان (login_token) من راوتر ZTE.',
+      );
+    }
+
+    // 4. POST login_entry with SHA256(password + loginToken)
+    final hashed = computeLoginHash(creds.password, loginToken);
+    final postFields = <MapEntry<String, String>>[
+      const MapEntry('action', 'login'),
+      MapEntry('Username', creds.username),
+      MapEntry('Password', hashed),
+      MapEntry('_sessionTOKEN', _sessionToken),
+    ];
+    final body = encodeZteForm(postFields);
+    final loginResp = await _rawRequest(
+      'POST',
+      '/?_type=loginData&_tag=login_entry',
+      formBody: body,
+    );
+
+    Map<String, dynamic>? resultJson;
+    try {
+      resultJson = jsonDecode(loginResp.body) as Map<String, dynamic>;
+    } catch (_) {}
+
+    if (resultJson != null) {
+      final newTok = (resultJson['sess_token'] ?? '').toString();
+      if (newTok.isNotEmpty) _sessionToken = newTok;
+
+      final needRefresh = resultJson['login_need_refresh'] == true ||
+          resultJson['login_need_refresh'] == 1 ||
+          resultJson['login_need_refresh'] == '1';
+      if (needRefresh) {
+        // Fetch authenticated shell `/` to get fresh _sessionTOKEN & _sessionTmpToken
+        try {
+          final authShell = await _rawRequest('GET', '/');
+          _inspectShellHtml(authShell.body);
+        } catch (_) {}
+        return;
+      }
+
+      final postLock = _asInt(resultJson['lockingTime']);
+      if (postLock > 0) {
+        throw RouterException(
+          code: RouterErrorCode.locked,
+          waitSeconds: postLock,
+          messageEn: 'Too many failed attempts. Wait ${postLock}s.',
+          messageAr: 'محاولات دخول خاطئة كثيرة. انتظر $postLock ثانية.',
+        );
+      }
+
+      final errMsg = (resultJson['loginErrMsg'] ??
+              resultJson['promptMsg'] ??
+              '')
+          .toString()
+          .trim();
+      final low = errMsg.toLowerCase();
+      if (low.contains('already') ||
+          low.contains('another') ||
+          low.contains('maximum') ||
+          low.contains('max user')) {
+        throw RouterException(
+          code: RouterErrorCode.sessionBusy,
+          messageEn:
+              'Another admin session is active on the ZTE router. Close other browser tabs and retry.',
+          messageAr:
+              'توجد جلسة أخرى مفتوحة حالياً على راوتر ZTE. أغلق المتصفح المفتوح على الراوتر وحاول مجدداً.',
+        );
+      }
+
+      // If standard SHA256 was rejected on Android, try WebView login once
+      // (in case Vodafone H1601P 2026 firmware uses a custom login hash!)
+      if (useNativeTransport) {
+        final ok = await _tryWebViewFallback(creds);
+        if (ok) return;
+      }
+
+      throw RouterException(
+        code: RouterErrorCode.badCredentials,
+        messageEn: errMsg.isNotEmpty
+            ? 'Invalid username or password ($errMsg).'
+            : 'Invalid username or password. Check the label on the back of your ZTE H1601P.',
+        messageAr:
+            'اسم المستخدم أو كلمة المرور غير صحيحة. تأكد من البيانات المكتوبة على ظهر راوتر ZTE H1601P.',
+      );
+    }
+
+    // Fallback to WebView if response wasn't JSON
+    if (useNativeTransport) {
+      await _loginViaWebView(creds);
+      return;
+    }
+    throw const RouterException(
+      code: RouterErrorCode.rejected,
+      messageEn: 'Unexpected login response from ZTE router.',
+      messageAr: 'استجابة غير متوقعة أثناء تسجيل الدخول لراوتر ZTE.',
+    );
+  }
+
+  Future<bool> _tryWebViewFallback(RouterCredentials creds) async {
+    try {
+      await _loginViaWebView(creds);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _loginViaWebView(RouterCredentials creds) async {
+    final res = await _nativeHttp
+        .invokeMethod<Map<Object?, Object?>>('webViewLogin', {
+      'baseUrl': _baseUrl,
+      'username': creds.username,
+      'password': creds.password,
+      'timeoutMs': 20000,
+    });
+    final status = (res?['status'] ?? 'error').toString();
+    final msg = (res?['message'] ?? '').toString();
+    final cookie = (res?['cookie'] ?? '').toString();
+    final st = (res?['sessionToken'] ?? '').toString();
+    final stmp = (res?['sessionTmpToken'] ?? '').toString();
+    _recordLog('WEBVIEW', _baseUrl, status == 'ok' ? 200 : 401, '$status: $msg');
+
+    if (status == 'locked') {
+      throw RouterException(
+        code: RouterErrorCode.locked,
+        messageEn: 'ZTE login temporarily locked: $msg',
+        messageAr: 'تم قفل الدخول مؤقتاً على راوتر ZTE ($msg).',
+      );
+    }
+    if (status == 'session_busy') {
+      throw RouterException(
+        code: RouterErrorCode.sessionBusy,
+        messageEn: 'Another user is logged in to ZTE router ($msg).',
+        messageAr: 'توجد جلسة أخرى مفتوحة على راوتر ZTE ($msg).',
+      );
+    }
+    if (status == 'bad_credentials') {
+      throw RouterException(
+        code: RouterErrorCode.badCredentials,
+        messageEn: 'Wrong ZTE username or password ($msg).',
+        messageAr: 'اسم المستخدم أو كلمة المرور غير صحيحة ($msg).',
+      );
+    }
+    if (status != 'ok') {
+      throw RouterException(
+        code: RouterErrorCode.unreachable,
+        messageEn: 'WebView login failed: $msg',
+        messageAr: 'تعذر تسجيل الدخول لراوتر ZTE ($msg).',
+      );
+    }
+
+    if (cookie.isNotEmpty) {
+      for (final part in cookie.split(';')) {
+        final idx = part.indexOf('=');
+        if (idx > 0) {
+          _cookies[part.substring(0, idx).trim()] =
+              part.substring(idx + 1).trim();
+        }
+      }
+    }
+    if (st.isNotEmpty) _sessionToken = st;
+    if (stmp.isNotEmpty) _sessionTmpToken = stmp;
+
+    try {
+      final shell = await _rawRequest('GET', '/');
+      _inspectShellHtml(shell.body);
+    } catch (_) {}
+  }
+
+  Future<void> _reauthenticate() async {
+    final c = _creds;
+    if (c == null) {
+      throw const RouterException(
+        code: RouterErrorCode.expired,
+        messageEn: 'Session expired. Please log in again.',
+        messageAr: 'انتهت الجلسة. يرجى تسجيل الدخول مجدداً.',
+      );
+    }
+    await login(c);
+  }
+
+  @override
+  Future<void> logout() async {
+    if (!_loggedIn) return;
+    try {
+      final body = encodeZteForm([
+        const MapEntry('IF_LogOff', '1'),
+        MapEntry('_sessionTOKEN', _sessionToken),
+      ]);
+      await _rawRequest(
+        'POST',
+        '/?_type=loginData&_tag=logout_entry',
+        formBody: body,
+      );
+    } catch (_) {}
+    _loggedIn = false;
+    _cookies.clear();
+  }
+
+  // ─────────────────────────── ZTE menuView / menuData helpers ───────────────────────────
+
+  int _ts() => DateTime.now().millisecondsSinceEpoch;
+
+  Future<String> _primeView(String viewTag, {bool withMenu3 = true}) async {
+    final extra = withMenu3 ? '&Menu3Location=0' : '';
+    final resp = await _rawRequest(
+      'GET',
+      '/?_type=menuView&_tag=$viewTag$extra&_=${_ts()}',
+    );
+    _inspectShellHtml(resp.body);
+    return resp.body;
+  }
+
+  Future<String> _getMenuData(
+    String viewTag,
+    String dataTag, {
+    String extraQuery = '',
+    bool retry = true,
+  }) async {
+    await _primeView(viewTag);
+    final resp = await _rawRequest(
+      'GET',
+      '/?_type=menuData&_tag=$dataTag$extraQuery&_=${_ts()}',
+    );
+    if (isSessionTimeout(resp.body) && retry) {
+      await _reauthenticate();
+      return _getMenuData(viewTag, dataTag,
+          extraQuery: extraQuery, retry: false);
+    }
+    _inspectShellHtml(resp.body);
+    return resp.body;
+  }
+
+  Future<String?> _postMenuData(
+    String viewTag,
+    String dataTag,
+    List<MapEntry<String, String>> fields, {
+    bool allowDisconnect = false,
+    bool retry = true,
+  }) async {
+    await _primeView(viewTag);
+    final allFields = [
+      ...fields,
+      MapEntry('_sessionTOKEN', _sessionToken),
+    ];
+    final formBody = encodeZteForm(allFields);
+    final checkHeader = await _computeCheckHeader(formBody);
+
+    try {
+      final resp = await _rawRequest(
+        'POST',
+        '/?_type=menuData&_tag=$dataTag',
+        formBody: formBody,
+        extraHeaders:
+            checkHeader != null ? {'Check': checkHeader} : null,
+      );
+      if (isSessionTimeout(resp.body) && retry) {
+        await _reauthenticate();
+        return await _postMenuData(viewTag, dataTag, fields,
+            allowDisconnect: allowDisconnect, retry: false);
+      }
+      _inspectShellHtml(resp.body);
+      final xmlErr = extractXmlError(resp.body);
+      if (xmlErr != null) {
+        throw RouterException(
+          code: RouterErrorCode.rejected,
+          messageEn: 'Router rejected change ($xmlErr).',
+          messageAr: 'رفض الراوتر حفظ التغيير ($xmlErr).',
+        );
+      }
+      return resp.body;
+    } on RouterException catch (e) {
+      if (allowDisconnect && e.code == RouterErrorCode.unreachable) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  Future<String?> _safeGet(String viewTag, String dataTag,
+      {String extraQuery = ''}) async {
+    try {
+      final xml = await _getMenuData(viewTag, dataTag, extraQuery: extraQuery);
+      if (xml.isEmpty || isSessionTimeout(xml)) return null;
+      return xml;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ─────────────────────────── fetchAll() ───────────────────────────
+
+  @override
+  Future<RouterSnapshot> fetchAll() async {
+    if (!_loggedIn) {
+      throw const RouterException(
+        code: RouterErrorCode.expired,
+        messageEn: 'Not logged in to ZTE router.',
+        messageAr: 'غير مسجل الدخول في راوتر ZTE.',
+      );
+    }
+
+    // 1. Device Info
+    final infoXml = await _safeGet('statusMgr', 'devmgr_statusmgr_lua.lua');
+    final info = _parseRouterInfo(infoXml ?? '');
+
+    // 2. VDSL2 / DSL Line Stats
+    final dslXml = await _safeGet('dslWanStatus', 'dsl_interface_status_lua.lua');
+    final dsl = _parseDslStats(dslXml ?? '');
+
+    // 3. WAN Internet Status (try DSL uplink=1 then Ethernet uplink=2)
+    String? wanXml = await _safeGet(
+      'dslWanStatus',
+      'wan_internetstatus_lua.lua',
+      extraQuery: '&TypeUplink=1&pageType=1',
+    );
+    _lastWanUplink = '1';
+    if (wanXml == null || !wanXml.contains('ID_WAN_COMFIG')) {
+      wanXml = await _safeGet(
+        'ethWanStatus',
+        'wan_internetstatus_lua.lua',
+        extraQuery: '&TypeUplink=2&pageType=1',
+      );
+      _lastWanUplink = '2';
+    }
+    final wan = _parseWanInfo(wanXml ?? '');
+
+    // 4. Wi-Fi Radio ON/OFF, SSIDs, and RF/Speed configs
+    final onoffXml = await _safeGet('wlanBasic', 'wlan_wlanbasiconoff_lua.lua');
+    final ssidXml = await _safeGet('wlanBasic', 'wlan_wlansssidconf_lua.lua');
+    final rfXml = await _safeGet('wlanBasic', 'wlan_wlanbasicadconf_lua.lua');
+
+    final parsedOnOff = _parseOnOff(onoffXml ?? '');
+    _lastOnOff = parsedOnOff;
+    _lastRadios = parsedOnOff.radios;
+
+    final rfList = _parseRfConfigs(rfXml ?? '');
+    _lastRfConfigs = rfList;
+
+    final ssidData = await _parseWifiNetworks(ssidXml ?? '', rfList);
+    _lastSsids = ssidData.raw;
+    final wifiNetworks = ssidData.configs;
+
+    // 5. Blocked devices (Parental Controls + WLAN MAC Filter)
+    final parentXml =
+        await _safeGet('parentCtrl', 'firewall_parentctrl_lua.lua');
+    final macRuleXml =
+        await _safeGet('wlanAdvanced', 'wlan_macfilterrule_lua.lua');
+    final blockedMacs = _parseBlockedMacs(parentXml ?? '', macRuleXml ?? '');
+
+    // 6. Connected Devices (Wired LAN + Wireless 2.4G / 5G)
+    final lanXml =
+        await _safeGet('localNetStatus', 'accessdev_landevs_lua.lua');
+    final wlanClientXml =
+        await _safeGet('localNetStatus', 'wlan_client_stat_lua.lua');
+    final devices =
+        _parseDevices(lanXml ?? '', wlanClientXml ?? '', blockedMacs);
+
+    // 7. LAN DHCP DNS Config
+    final dhcpXml = await _safeGet(
+        'lanMgrIpv4', 'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua');
+    final dns = _parseDns(dhcpXml ?? '', wan);
+
+    // Compute Dual-Band flags
+    final has5g = _lastRadios.any((r) => r.band == '5') ||
+        wifiNetworks.any((w) => w.band == '5') ||
+        rfList.any((r) => r.band == '5');
+    final r24 = _lastRadios.where((r) => r.band == '2.4').firstOrNull;
+    final r5 = _lastRadios.where((r) => r.band == '5').firstOrNull;
+
+    final radio24Enabled = r24 != null
+        ? r24.enabled
+        : wifiNetworks.any((w) => w.band == '2.4' && w.ssidEnabled);
+    final radio5Enabled = r5 != null
+        ? r5.enabled
+        : (has5g && wifiNetworks.any((w) => w.band == '5' && w.ssidEnabled));
+
+    return RouterSnapshot(
+      info: info,
+      dsl: dsl,
+      wan: wan,
+      devices: devices,
+      wifiNetworks: wifiNetworks,
+      dns: dns,
+      has5Ghz: has5g,
+      radio24Enabled: radio24Enabled,
+      radio5Enabled: radio5Enabled,
+      fetchedAt: DateTime.now(),
+    );
+  }
+
+  // ─────────────────────────── XML Parsers ───────────────────────────
+
+  RouterInfo _parseRouterInfo(String xml) {
+    final items = parseXmlObject(xml, 'OBJ_DEVINFO_ID');
+    final m = items.isNotEmpty
+        ? items.first
+        : (parseXmlInstances(xml).firstOrNull ?? const {});
+    final modelRaw = m['ModelName'] ?? '';
+    return RouterInfo(
+      model: modelRaw.isEmpty ? 'ZTE ZXHN H1601P' : 'ZTE $modelRaw',
+      serialNumber: m['SerialNumber'] ?? m['Sn'] ?? '',
+      softwareVersion: m['SoftwareVer'] ?? '',
+      hardwareVersion: m['HardwareVer'] ?? '',
+      uptimeSeconds: _asInt(m['PoweronTime']),
+      memoryPercent:
+          m['MemUsage'] != null ? _asInt(m['MemUsage']) : null,
+    );
+  }
+
+  DslStats _parseDslStats(String xml) {
+    final list = parseXmlObject(xml, 'OBJ_DSLINTERFACE_ID');
+    final m = list.isNotEmpty
+        ? list.first
+        : (parseXmlInstances(xml).firstOrNull ?? const {});
+    if (m.isEmpty) {
+      return const DslStats(status: 'Connected / Eth WAN', isUp: true);
+    }
+
+    final status = m['Status'] ?? m['LinkStatus'] ?? 'Down';
+    final isUp = status.toLowerCase().contains('up') ||
+        status.toLowerCase().contains('showtime') ||
+        _asDouble(m['Downstream_current_rate']) > 0;
+
+    // ZTE reports SNR & attenuation in tenths of dB (e.g. 138 -> 13.8 dB)
+    double? parseTenthDb(String? raw) {
+      if (raw == null || raw.isEmpty) return null;
+      final v = double.tryParse(raw);
+      if (v == null) return null;
+      if (raw.contains('.')) return v;
+      return v / 10.0;
+    }
+
+    return DslStats(
+      isUp: isUp,
+      status: status,
+      modulation: m['ModulationType'] ?? m['StandardUsed'] ?? 'VDSL2',
+      downCurrKbps: _asDouble(m['Downstream_current_rate']),
+      upCurrKbps: _asDouble(m['Upstream_current_rate']),
+      downMaxKbps: _asDouble(m['Downstream_max_rate']),
+      upMaxKbps: _asDouble(m['Upstream_max_rate']),
+      downSnrDb: parseTenthDb(m['Downstream_noise_margin']),
+      upSnrDb: parseTenthDb(m['Upstream_noise_margin']),
+      downAttenuationDb: parseTenthDb(m['Downstream_attenuation']),
+      upAttenuationDb: parseTenthDb(m['Upstream_attenuation']),
+    );
+  }
+
+  WanInfo _parseWanInfo(String xml) {
+    final list = parseXmlObject(xml, 'ID_WAN_COMFIG');
+    if (list.isEmpty) return const WanInfo();
+
+    // Prefer default gateway or Connected WAN interface
+    final chosen = list.firstWhere(
+      (m) =>
+          m['IsDefGW'] == '1' ||
+          (m['ConnStatus'] ?? '').toLowerCase() == 'connected',
+      orElse: () => list.first,
+    );
+    _lastWanInstId = chosen['_InstID'] ?? chosen['WANCViewName'] ?? '';
+
+    final status = chosen['ConnStatus'] ?? 'Disconnected';
+    final connected = status.toLowerCase() == 'connected' ||
+        (chosen['IPAddress'] ?? '').isNotEmpty;
+
+    final dnsList = <String>[
+      if ((chosen['DNS1'] ?? '').isNotEmpty && chosen['DNS1'] != '0.0.0.0')
+        chosen['DNS1']!,
+      if ((chosen['DNS2'] ?? '').isNotEmpty && chosen['DNS2'] != '0.0.0.0')
+        chosen['DNS2']!,
+    ];
+
+    return WanInfo(
+      id: _lastWanInstId,
+      connected: connected,
+      connectionType:
+          chosen['Addressingtype'] ?? chosen['LinkMode'] ?? 'PPPoE',
+      ipv4Address: chosen['IPAddress'] ?? '',
+      gateway: chosen['GateWay'] ?? chosen['Gateway'] ?? '',
+      dnsServers: dnsList,
+      username: chosen['UserName'] ?? '',
+    );
+  }
+
+  _ZteOnOffRaw _parseOnOff(String xml) {
+    final radioInsts = parseXmlObject(xml, 'OBJ_WLANCONFIGDRV_ID');
+    final fallbackInsts = radioInsts.isNotEmpty
+        ? radioInsts
+        : parseXmlObject(xml, 'OBJ_WLANRADIO_ID');
+    final timerInsts = parseXmlObject(xml, 'OBJ_WLANTIMER_ID');
+    final timer = timerInsts.firstOrNull ?? const {};
+
+    final radios = <_ZteRadioRaw>[];
+    final source =
+        fallbackInsts.isNotEmpty ? fallbackInsts : parseXmlInstances(xml);
+    for (final m in source) {
+      final id = m['_InstID'] ?? '';
+      if (id.isEmpty && !m.containsKey('RadioStatus') && !m.containsKey('Band')) {
+        continue;
+      }
+      final bandStr = (m['Band'] ?? '').toLowerCase();
+      final is5g = bandStr.contains('5') ||
+          id.endsWith('RD2') ||
+          id.endsWith('.2');
+      radios.add(_ZteRadioRaw(
+        id: id.isEmpty ? (is5g ? 'DEV.WIFI.RD2' : 'DEV.WIFI.RD1') : id,
+        band: is5g ? '5' : '2.4',
+        bandWire: m['Band'] ?? (is5g ? '5GHz' : '2.4GHz'),
+        enabled: (m['RadioStatus'] ?? m['Enable'] ?? '1') == '1',
+      ));
+    }
+
+    return _ZteOnOffRaw(
+      radios: radios,
+      timerEnable: timer['TimerEnable'] ?? '0',
+      startHour: timer['TimeStartHour'] ?? '0',
+      startMin: timer['TimeStartMin'] ?? '0',
+      endHour: timer['TimeEndHour'] ?? '0',
+      endMin: timer['TimeEndMin'] ?? '0',
+    );
+  }
+
+  List<_ZteRfRaw> _parseRfConfigs(String xml) {
+    final insts = parseXmlObject(xml, 'OBJ_WLANSETTING_ID');
+    final out = <_ZteRfRaw>[];
+    for (final m in insts) {
+      final id = m['_InstID'] ?? '';
+      final bandWire = m['Band'] ?? '';
+      final is5g = bandWire.contains('5') || id.endsWith('RD2');
+      out.add(_ZteRfRaw(
+        id: id,
+        band: is5g ? '5' : '2.4',
+        bandWire: bandWire.isEmpty ? (is5g ? '5GHz' : '2.4GHz') : bandWire,
+        standard: m['Standard'] ?? (is5g ? 'a,n,ac,ax' : 'b,g,n,ax'),
+        basicDataRates: m['BasicDataRates'] ?? '1,2',
+        opDataRates: m['OpDataRates'] ?? '',
+        mode11n: m['11nMode'] ?? '1',
+        greenField: m['GreenField'] ?? '0',
+        autoChannel: (m['AutoChannelEnabled'] ?? '1') == '1',
+        skipDfs: (m['AutoChannelSkipDFS'] ?? '0') == '1',
+        channel: _asInt(m['Channel']),
+        sideBand: m['SideBand'] ?? '',
+        bandwidth: m['BandWidth'] ?? (is5g ? '80MHz' : 'Auto'),
+        muMimoEnable: m['MUMIMOEnable'],
+        countryCode: m['CountryCode'] ?? 'EG',
+        sgiEnabled: m['SGIEnabled'] ?? '1',
+        beaconInterval: m['BeaconInterval'] ?? '100',
+        txPowerPct: _parsePowerPct(m['TxPower'] ?? '100%'),
+        preambleType: m['PreambleType'] ?? 'Long',
+      ));
+    }
+    return out;
+  }
+
+  Future<({List<WifiSsidConfig> configs, List<_ZteSsidRaw> raw})>
+      _parseWifiNetworks(String xml, List<_ZteRfRaw> rfList) async {
+    final apList = parseXmlObject(xml, 'OBJ_WLANAP_ID');
+    final pskList = parseXmlObject(xml, 'OBJ_WLANPSK_ID');
+    final encodedFields = extractEncodedFields(xml);
+    final passIsEncoded = encodedFields.contains('KeyPassphrase');
+
+    final pskByAp = <String, Map<String, String>>{};
+    for (var i = 0; i < pskList.length; i++) {
+      final p = pskList[i];
+      final id = p['_InstID'] ?? '';
+      if (i < apList.length) {
+        final apId = apList[i]['_InstID'] ?? '';
+        if (apId.isNotEmpty) pskByAp[apId] = p;
+      }
+      if (id.isNotEmpty) {
+        final apKey = id.replaceAll(RegExp(r'\.PSK\d+$'), '');
+        pskByAp[apKey] = p;
+      }
+    }
+
+    final configs = <WifiSsidConfig>[];
+    final raws = <_ZteSsidRaw>[];
+
+    for (var i = 0; i < apList.length; i++) {
+      final ap = apList[i];
+      final apId = ap['_InstID'] ?? 'DEV.WIFI.AP${i + 1}';
+      final ssid = ap['ESSID'] ?? '';
+      final enabled = (ap['Enable'] ?? '1') == '1';
+      if (!enabled && ssid.isEmpty && i > 0) continue;
+
+      final apNum = _extractApNumber(apId, i + 1);
+      final is5g = apNum >= 5 ||
+          (ap['WLANViewName'] ?? '').contains('RD2') ||
+          ssid.toLowerCase().contains('5g');
+      final band = is5g ? '5' : '2.4';
+
+      final psk = pskByAp[apId] ?? (i < pskList.length ? pskList[i] : const {});
+      final rawPass = psk['KeyPassphrase'] ?? '';
+      final decryptedPass = await _maybeDecryptField(rawPass, passIsEncoded);
+
+      final rf = rfList.where((r) => r.band == band).firstOrNull;
+      final activeRate = _inferSpeedRateFromRf(rf);
+
+      final beacon = ap['BeaconType'] ?? 'WPAand11i';
+      final normalizedSec = beacon == 'None' || beacon == 'Basic'
+          ? 'None'
+          : (beacon == '11i' ? '11i' : 'WPAand11i');
+
+      final radioMatch = _lastRadios.where((r) => r.band == band).firstOrNull;
+
+      raws.add(_ZteSsidRaw(
+        apId: apId,
+        pskId: psk['_InstID'] ?? '$apId.PSK1',
+        band: band,
+        maxClients: _asInt(ap['MaxUserNum'], fallback: 32),
+        passEncoded: passIsEncoded,
+      ));
+
+      configs.add(WifiSsidConfig(
+        id: apId,
+        band: band,
+        ssid: ssid.isEmpty ? (is5g ? 'Vodafone_VDSL_5G' : 'Vodafone_VDSL') : ssid,
+        radioEnabled: radioMatch?.enabled ?? true,
+        ssidEnabled: enabled,
+        hidden: (ap['ESSIDHideEnable'] ?? '0') == '1',
+        password: decryptedPass,
+        passwordMasked: decryptedPass.isEmpty && rawPass.isNotEmpty,
+        security: normalizedSec,
+        isolate: (ap['VapIsolationEnable'] ?? '0') == '1',
+        channel: rf != null ? (rf.autoChannel ? 0 : rf.channel) : 0,
+        width: _normalizeWidthForUi(rf?.bandwidth ?? (is5g ? '80MHz' : 'Auto')),
+        powerPct: rf?.txPowerPct ?? 100,
+        standard: rf?.standard ?? (is5g ? 'a,n,ac,ax' : 'b,g,n,ax'),
+        maxBitRate: activeRate == 'default' ? '0' : activeRate,
+        country: rf?.countryCode ?? 'EG',
+        maxClients: _asInt(ap['MaxUserNum'], fallback: 32),
+      ));
+    }
+
+    return (configs: configs, raw: raws);
+  }
+
+  List<ConnectedDevice> _parseDevices(
+      String lanXml, String wlanXml, Set<String> blockedMacs) {
+    final byMac = <String, ConnectedDevice>{};
+
+    // 1. Wireless clients (richer metadata: band, RSSI, SSID)
+    final wlanClients = parseXmlObject(wlanXml, 'OBJ_WLAN_AD_ID');
+    for (final m in wlanClients) {
+      final mac = normalizeMac(m['MACAddress'] ?? '');
+      if (mac.isEmpty) continue;
+      final alias = (m['AliasName'] ?? m['_InstID'] ?? '').toUpperCase();
+      final apNum = _extractApNumber(alias, 1);
+      final band = apNum >= 5 ? '5' : '2.4';
+      final name = (m['HostName'] ?? '').trim();
+      byMac[mac] = ConnectedDevice(
+        mac: mac,
+        ip: m['IPAddress'] ?? '',
+        hostname: name.isEmpty ? mac : name,
+        online: true,
+        blocked: blockedMacs.contains(mac),
+        band: band,
+        rssiDbm: m['RSSI'] != null ? int.tryParse(m['RSSI']!) : null,
+      );
+    }
+
+    // 2. Wired LAN clients
+    final lanClients = parseXmlObject(lanXml, 'OBJ_ACCESSDEV_ID');
+    for (final m in lanClients) {
+      final mac = normalizeMac(m['MACAddress'] ?? '');
+      if (mac.isEmpty || byMac.containsKey(mac)) continue;
+      final name = (m['HostName'] ?? '').trim();
+      byMac[mac] = ConnectedDevice(
+        mac: mac,
+        ip: m['IPAddress'] ?? '',
+        hostname: name.isEmpty ? mac : name,
+        online: true,
+        blocked: blockedMacs.contains(mac),
+        band: 'lan',
+      );
+    }
+
+    final list = byMac.values.toList()
+      ..sort((a, b) =>
+          a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
+    return list;
+  }
+
+  Set<String> _parseBlockedMacs(String parentXml, String macRuleXml) {
+    final blocked = <String>{};
+
+    for (final m in parseXmlObject(parentXml, 'OBJ_PARENT_CONTROL_ID')) {
+      final mac = normalizeMac(m['ChildId'] ?? '');
+      if (mac.isEmpty) continue;
+      if ((m['Enable'] ?? '1') == '1') blocked.add(mac);
+    }
+
+    for (final m in parseXmlObject(macRuleXml, 'OBJ_WLANMACFILTER_ID')) {
+      final mac = normalizeMac(m['MACAddress'] ?? '');
+      if (mac.isNotEmpty) blocked.add(mac);
+    }
+
+    return blocked;
+  }
+
+  DnsConfig _parseDns(String dhcpXml, WanInfo wan) {
+    final br = parseXmlObject(dhcpXml, 'OBJ_Br0AndDhcpsHosCfg_ID').firstOrNull;
+    final landns = parseXmlObject(dhcpXml, 'OBJ_LANDNS_ID').firstOrNull;
+    final merged = <String, String>{
+      ...?br,
+      ...?landns,
+    };
+    _lastDhcpFields = merged;
+
+    final d1 = merged['DNSServer1'] ?? '';
+    final d2 = merged['DNSServer2'] ?? '';
+    final wanD1 = wan.dnsServers.isNotEmpty ? wan.dnsServers[0] : '';
+    final wanD2 = wan.dnsServers.length > 1 ? wan.dnsServers[1] : '';
+
+    return DnsConfig(
+      primaryDns: d1.isNotEmpty && d1 != '0.0.0.0' ? d1 : wanD1,
+      secondaryDns: d2.isNotEmpty && d2 != '0.0.0.0' ? d2 : wanD2,
+      dhcpEnabled: (merged['ServerEnable'] ?? '1') == '1',
+      startIp: merged['MinAddress'] ?? '192.168.1.2',
+      endIp: merged['MaxAddress'] ?? '192.168.1.254',
+      routerLanIp: merged['IPAddr'] ?? '192.168.1.1',
+      endpointUsed: 'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua',
+    );
+  }
+
+  // ─────────────────────────── Mutations ───────────────────────────
+
+  @override
+  Future<void> setWifiRadioEnabled(bool enabled) async {
+    await setWifiBands(
+      enable24: enabled,
+      enable5: enabled && _lastRadios.any((r) => r.band == '5'),
+    );
+  }
+
+  @override
+  Future<void> setWifiBands({
+    required bool enable24,
+    required bool enable5,
+  }) async {
+    if (_lastRadios.isEmpty) {
+      final xml = await _safeGet('wlanBasic', 'wlan_wlanbasiconoff_lua.lua');
+      if (xml != null) {
+        final parsed = _parseOnOff(xml);
+        _lastOnOff = parsed;
+        _lastRadios = parsed.radios;
+      }
+    }
+
+    final has5g = _lastRadios.any((r) => r.band == '5');
+    if (enable5 && !has5g && _lastRadios.isNotEmpty) {
+      throw const RouterException(
+        code: RouterErrorCode.unsupported,
+        messageEn: 'This router did not report a 5 GHz radio.',
+        messageAr: 'لم يتم العثور على شريحة 5 GHz في هذا الراوتر.',
+      );
+    }
+
+    final radios = _lastRadios.isNotEmpty
+        ? _lastRadios
+        : [
+            _ZteRadioRaw(
+                id: 'DEV.WIFI.RD1',
+                band: '2.4',
+                bandWire: '2.4GHz',
+                enabled: enable24),
+            _ZteRadioRaw(
+                id: 'DEV.WIFI.RD2',
+                band: '5',
+                bandWire: '5GHz',
+                enabled: enable5),
+          ];
+
+    final onoff = _lastOnOff ??
+        _ZteOnOffRaw(
+          radios: radios,
+          timerEnable: '0',
+          startHour: '0',
+          startMin: '0',
+          endHour: '0',
+          endMin: '0',
+        );
+
+    final fields = <MapEntry<String, String>>[
+      const MapEntry('IF_ACTION', 'Apply'),
+      const MapEntry('RadioStatus', ''),
+      MapEntry('TimerEnable', onoff.timerEnable),
+    ];
+
+    for (var i = 0; i < radios.length; i++) {
+      final r = radios[i];
+      final target = r.band == '5' ? enable5 : enable24;
+      fields.add(MapEntry('_InstID_$i', r.id));
+      fields.add(MapEntry('Band_$i', r.bandWire));
+      fields.add(MapEntry('RadioStatus_$i', target ? '1' : '0'));
+    }
+
+    fields.addAll([
+      MapEntry('TimeStartHour', onoff.startHour),
+      MapEntry('TimeStartMin', onoff.startMin),
+      MapEntry('TimeEndHour', onoff.endHour),
+      MapEntry('TimeEndMin', onoff.endMin),
+    ]);
+
+    await _postMenuData(
+      'wlanBasic',
+      'wlan_wlanbasiconoff_lua.lua',
+      fields,
+      allowDisconnect: true,
+    );
+  }
+
+  @override
+  Future<void> updateWifiSsid({
+    required String id,
+    required String ssid,
+    required bool hidden,
+    required String security,
+    required bool isolate,
+    String? newPassword,
+    bool? ssidEnabled,
+  }) async {
+    if (ssid.trim().isEmpty || ssid.length > 32) {
+      throw const RouterException(
+        code: RouterErrorCode.invalidInput,
+        messageEn: 'SSID must be between 1 and 32 characters.',
+        messageAr: 'اسم الشبكة يجب أن يكون بين 1 و 32 حرفاً.',
+      );
+    }
+    if (security != 'None' &&
+        newPassword != null &&
+        newPassword.isNotEmpty &&
+        (newPassword.length < 8 || newPassword.length > 63)) {
+      throw const RouterException(
+        code: RouterErrorCode.invalidInput,
+        messageEn: 'Wi-Fi password must be 8–63 characters.',
+        messageAr: 'كلمة مرور الواي فاي يجب أن تكون بين 8 و 63 حرفاً.',
+      );
+    }
+
+    final raw = _lastSsids.where((s) => s.apId == id).firstOrNull;
+    final pskId = raw?.pskId ?? '$id.PSK1';
+    final beacon = security == 'None'
+        ? 'None'
+        : (security == '11i' ? '11i' : 'WPAand11i');
+
+    final fields = <MapEntry<String, String>>[
+      const MapEntry('IF_ACTION', 'Apply'),
+      MapEntry('_InstID', id),
+      MapEntry('_InstID_PSK', pskId),
+      const MapEntry('_PSKCONIG', 'Y'),
+      const MapEntry('_WEPCONIG', 'N'),
+      MapEntry('Enable', (ssidEnabled ?? true) ? '1' : '0'),
+      MapEntry('ESSID', ssid.trim()),
+      MapEntry('ESSIDHideEnable', hidden ? '1' : '0'),
+      MapEntry('BeaconType', beacon),
+      const MapEntry('WPAAuthMode', 'PSKAuthentication'),
+      const MapEntry('11iAuthMode', 'PSKAuthentication'),
+      const MapEntry('WPAEncryptType', 'AESEncryption'),
+      const MapEntry('11iEncryptType', 'AESEncryption'),
+      MapEntry('VapIsolationEnable', isolate ? '1' : '0'),
+      MapEntry('MaxUserNum', '${raw?.maxClients ?? 32}'),
+    ];
+
+    if (security != 'None' && newPassword != null && newPassword.isNotEmpty) {
+      final enc = await _maybeEncryptField(
+          newPassword, raw?.passEncoded ?? _setEncode);
+      fields.add(MapEntry('KeyPassphrase', enc.value));
+      if (enc.encodeKey != null) {
+        fields.add(MapEntry('encode', enc.encodeKey!));
+      }
+    }
+
+    await _postMenuData(
+      'wlanBasic',
+      'wlan_wlansssidconf_lua.lua',
+      fields,
+      allowDisconnect: true,
+    );
+  }
+
+  @override
+  Future<void> updateWifiRadioAndSpeed({
+    required String id,
+    required String speedRate,
+    required int channel,
+    required String width,
+    required int powerPct,
+  }) async {
+    if (_lastRfConfigs.isEmpty) {
+      final xml = await _safeGet('wlanBasic', 'wlan_wlanbasicadconf_lua.lua');
+      if (xml != null) _lastRfConfigs = _parseRfConfigs(xml);
+    }
+
+    final is5gTarget = _extractApNumber(id, 1) >= 5 || id.contains('RD2');
+    final targetBand = is5gTarget ? '5' : '2.4';
+    final existing = _lastRfConfigs.where((r) => r.band == targetBand).firstOrNull ??
+        _lastRfConfigs.firstOrNull ??
+        _ZteRfRaw(
+          id: is5gTarget ? 'DEV.WIFI.RD2' : 'DEV.WIFI.RD1',
+          band: targetBand,
+          bandWire: is5gTarget ? '5GHz' : '2.4GHz',
+          standard: is5gTarget ? 'a,n,ac,ax' : 'b,g,n,ax',
+          basicDataRates: is5gTarget ? '6,12,24' : '1,2',
+          opDataRates: '',
+          mode11n: '1',
+          greenField: '0',
+          autoChannel: true,
+          skipDfs: false,
+          channel: 0,
+          sideBand: '',
+          bandwidth: is5gTarget ? '80MHz' : 'Auto',
+          muMimoEnable: null,
+          countryCode: 'EG',
+          sgiEnabled: '1',
+          beaconInterval: '100',
+          txPowerPct: 100,
+          preambleType: 'Long',
+        );
+
+    final mapped = _mapSpeedToZteRf(existing, speedRate, width);
+    final autoCh = channel <= 0;
+    final powerClamped = powerPct.clamp(20, 100);
+
+    List<MapEntry<String, String>> buildFields({required bool customRates}) {
+      final f = <MapEntry<String, String>>[
+        const MapEntry('IF_ACTION', 'Apply'),
+        MapEntry('_InstID', existing.id),
+        MapEntry(
+            'BasicDataRates',
+            customRates ? mapped.basicRates : existing.basicDataRates),
+        MapEntry(
+            'OpDataRates',
+            customRates ? mapped.opRates : existing.opDataRates),
+        MapEntry('11nMode', mapped.mode11n),
+        MapEntry('GreenField', existing.greenField),
+        MapEntry('AutoChannelEnabled', autoCh ? '1' : '0'),
+        MapEntry('AutoChannelSkipDFS', existing.skipDfs ? '1' : '0'),
+        MapEntry('Band', existing.bandWire),
+        MapEntry('Channel', autoCh ? 'NULL' : '$channel'),
+        MapEntry('SideBand', existing.sideBand),
+        MapEntry('Standard', mapped.standard),
+        MapEntry('BandWidth', mapped.bandwidth),
+      ];
+      if (existing.muMimoEnable != null) {
+        f.add(MapEntry('MUMIMOEnable', existing.muMimoEnable!));
+      }
+      f.addAll([
+        MapEntry('CountryCode', existing.countryCode),
+        MapEntry('SGIEnabled', existing.sgiEnabled),
+        MapEntry('BeaconInterval', existing.beaconInterval),
+        MapEntry('TxPower', '$powerClamped%'),
+        MapEntry('PreambleType', existing.preambleType),
+      ]);
+      return f;
+    }
+
+    try {
+      await _postMenuData(
+        'wlanBasic',
+        'wlan_wlanbasicadconf_lua.lua',
+        buildFields(customRates: true),
+        allowDisconnect: true,
+      );
+    } on RouterException catch (e) {
+      if (e.code != RouterErrorCode.rejected) rethrow;
+      // Fallback: keep firmware's native BasicDataRates/OpDataRates and only switch Standard + BandWidth
+      await _postMenuData(
+        'wlanBasic',
+        'wlan_wlanbasicadconf_lua.lua',
+        buildFields(customRates: false),
+        allowDisconnect: true,
+      );
+    }
+  }
+
+  @override
+  Future<void> setDeviceBlocked(
+    String mac,
+    bool blocked, {
+    String allowedFrom = '04:00',
+    String allowedTo = '04:01',
+  }) async {
+    final normMac = normalizeMac(mac);
+    final parentXml =
+        await _safeGet('parentCtrl', 'firewall_parentctrl_lua.lua');
+    final existingRules = parseXmlObject(parentXml ?? '', 'OBJ_PARENT_CONTROL_ID');
+    final matching = existingRules
+        .where((m) => normalizeMac(m['ChildId'] ?? '') == normMac)
+        .toList();
+
+    if (!blocked) {
+      // Remove Parental Control rules for this MAC
+      for (final r in matching) {
+        final instId = r['_InstID'] ?? '';
+        if (instId.isEmpty) continue;
+        await _postMenuData('parentCtrl', 'firewall_parentctrl_lua.lua', [
+          const MapEntry('IF_ACTION', 'Delete'),
+          MapEntry('_InstID', instId),
+        ]);
+      }
+      // Also remove any WLAN MAC Filter rules for this MAC
+      final macXml =
+          await _safeGet('wlanAdvanced', 'wlan_macfilterrule_lua.lua');
+      for (final m in parseXmlObject(macXml ?? '', 'OBJ_WLANMACFILTER_ID')) {
+        if (normalizeMac(m['MACAddress'] ?? '') == normMac) {
+          final id = m['_InstID'] ?? '';
+          if (id.isNotEmpty) {
+            await _postMenuData('wlanAdvanced', 'wlan_macfilterrule_lua.lua', [
+              const MapEntry('IF_ACTION', 'Delete'),
+              MapEntry('_InstID', id),
+            ]);
+          }
+        }
+      }
+      return;
+    }
+
+    // Block device 24/7 via Parental Control (covers Wi-Fi 2.4G + 5G + Wired LAN)
+    final existingId = matching.firstOrNull?['_InstID'] ?? '-1';
+    final cleanName = 'Block_${normMac.replaceAll(':', '').substring(6)}';
+    try {
+      await _postMenuData('parentCtrl', 'firewall_parentctrl_lua.lua', [
+        const MapEntry('IF_ACTION', 'Apply'),
+        MapEntry('_InstID', existingId),
+        const MapEntry('Enable', '1'),
+        MapEntry('Name', cleanName),
+        MapEntry('ChildId', normMac),
+        const MapEntry('Week', '127'),
+        const MapEntry('StartHour', '0'),
+        const MapEntry('StartMin', '0'),
+        const MapEntry('EndHour', '23'),
+        const MapEntry('EndMin', '59'),
+        const MapEntry('FilterMode', 'NotAllowed'),
+      ]);
+    } catch (_) {
+      // Fallback to WLAN MAC Filter Blacklist on primary SSID
+      final primarySsid = _lastSsids.firstOrNull?.apId ?? 'DEV.WIFI.AP1';
+      await _postMenuData('wlanAdvanced', 'wlan_macfilterrule_lua.lua', [
+        const MapEntry('IF_ACTION', 'Apply'),
+        const MapEntry('_InstID', '-1'),
+        MapEntry('MACAddress', normMac),
+        MapEntry('Name', cleanName),
+        MapEntry('Interface', primarySsid),
+      ]);
+    }
+  }
+
+  @override
+  Future<void> updateDns({
+    required String primaryDns,
+    required String secondaryDns,
+    required bool useIspDefault,
+  }) async {
+    if (_lastDhcpFields.isEmpty) {
+      final xml = await _safeGet(
+          'lanMgrIpv4', 'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua');
+      if (xml != null) {
+        _parseDns(xml, const WanInfo());
+      }
+    }
+
+    final fields = <MapEntry<String, String>>[
+      const MapEntry('IF_ACTION', 'Apply'),
+      MapEntry('_InstID', _lastDhcpFields['_InstID'] ?? 'IGD.LD1'),
+      MapEntry('ServerEnable', _lastDhcpFields['ServerEnable'] ?? '1'),
+      MapEntry('IPAddr', _lastDhcpFields['IPAddr'] ?? '192.168.1.1'),
+      MapEntry('SubMask',
+          _lastDhcpFields['SubMask'] ?? _lastDhcpFields['SubnetMask'] ?? '255.255.255.0'),
+      MapEntry('MinAddress', _lastDhcpFields['MinAddress'] ?? '192.168.1.2'),
+      MapEntry('MaxAddress', _lastDhcpFields['MaxAddress'] ?? '192.168.1.254'),
+      MapEntry('LeaseTime', _lastDhcpFields['LeaseTime'] ?? '86400'),
+      MapEntry('DnsServerSource', useIspDefault ? '0' : '1'),
+      MapEntry('Ipv4DnsOrigin', useIspDefault ? '0' : '1'),
+      MapEntry('DNSServer1', useIspDefault ? '0.0.0.0' : primaryDns.trim()),
+      MapEntry('DNSServer2', useIspDefault ? '0.0.0.0' : secondaryDns.trim()),
+    ];
+
+    await _postMenuData(
+      'lanMgrIpv4',
+      'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua',
+      fields,
+    );
+  }
+
+  @override
+  Future<void> reconnectPppoe() async {
+    final viewTag = _lastWanUplink == '1' ? 'dslWanStatus' : 'ethWanStatus';
+    final instId = _lastWanInstId.isNotEmpty ? _lastWanInstId : 'IGD.WD1.WCD1.WCPPP1';
+
+    await _postMenuData(
+      viewTag,
+      'wan_internetstatus_lua.lua',
+      [
+        const MapEntry('IF_ACTION', 'Disconnect'),
+        MapEntry('_InstID', instId),
+      ],
+      allowDisconnect: true,
+    );
+    await Future<void>.delayed(const Duration(seconds: 2));
+    await _postMenuData(
+      viewTag,
+      'wan_internetstatus_lua.lua',
+      [
+        const MapEntry('IF_ACTION', 'Connect'),
+        MapEntry('_InstID', instId),
+      ],
+      allowDisconnect: true,
+    );
+  }
+
+  @override
+  Future<void> changeAdminPassword(
+      String oldPassword, String newPassword) async {
+    if (newPassword.length < 6) {
+      throw const RouterException(
+        code: RouterErrorCode.invalidInput,
+        messageEn: 'New password must be at least 6 characters.',
+        messageAr: 'كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.',
+      );
+    }
+
+    final accXml = await _getMenuData('accountMgr', 'devauth_accountmgr_lua.lua');
+    final users = parseXmlObject(accXml, 'OBJ_USERINFO_ID');
+    final encoded = extractEncodedFields(accXml);
+    final activeUser = _creds?.username ?? 'vodafone';
+
+    final target = users.firstWhere(
+      (u) => (u['Username'] ?? '').toLowerCase() == activeUser.toLowerCase(),
+      orElse: () => users.firstOrNull ??
+          {
+            '_InstID': 'IGD.AU1',
+            'Right': '1',
+            'Enable': '1',
+            'Username': activeUser,
+          },
+    );
+
+    final shouldEnc = _setEncode &&
+        (encoded.contains('Password') || encoded.contains('NewPassword'));
+    final encOld = await _maybeEncryptField(oldPassword, shouldEnc);
+    final encNew = await _maybeEncryptField(newPassword, shouldEnc);
+
+    final fields = <MapEntry<String, String>>[
+      const MapEntry('IF_ACTION', 'Apply'),
+      MapEntry('_InstID', target['_InstID'] ?? 'IGD.AU1'),
+      MapEntry('Right', target['Right'] ?? '1'),
+      MapEntry('Enable', target['Enable'] ?? '1'),
+      MapEntry('Username', target['Username'] ?? activeUser),
+      MapEntry('Password', encOld.value),
+      MapEntry('NewPassword', encNew.value),
+      if (encNew.encodeKey != null) MapEntry('encode', encNew.encodeKey!),
+    ];
+
+    await _postMenuData('accountMgr', 'devauth_accountmgr_lua.lua', fields);
+  }
+
+  @override
+  Future<void> reboot() async {
+    await _postMenuData(
+      'devMgr',
+      'devmgr_restartmgr_lua.lua',
+      const [MapEntry('IF_ACTION', 'Restart')],
+      allowDisconnect: true,
+    );
+    _loggedIn = false;
+  }
+
+  // ─────────────────────────── Helpers ───────────────────────────
+
+  static int _asInt(dynamic v, {int fallback = 0}) {
+    if (v is int) return v;
+    return int.tryParse(v?.toString().trim() ?? '') ?? fallback;
+  }
+
+  static double _asDouble(dynamic v) {
+    if (v is num) return v.toDouble();
+    return double.tryParse(v?.toString().trim() ?? '') ?? 0;
+  }
+
+  static int _parsePowerPct(String raw) {
+    final clean = raw.replaceAll('%', '').trim();
+    return (int.tryParse(clean) ?? 100).clamp(20, 100);
+  }
+
+  static int _extractApNumber(String apId, int fallback) {
+    final m = RegExp(r'AP(\d+)', caseSensitive: false).firstMatch(apId);
+    if (m != null) return int.tryParse(m.group(1)!) ?? fallback;
+    return fallback;
+  }
+
+  static String _normalizeWidthForUi(String wire) {
+    final w = wire.toLowerCase().replaceAll('mhz', '').trim();
+    if (w == '20') return '20';
+    if (w == '40') return '40';
+    if (w == '80') return '80';
+    return '20_40';
+  }
+
+  static String _inferSpeedRateFromRf(_ZteRfRaw? rf) {
+    if (rf == null) return 'default';
+    final std = rf.standard.toLowerCase();
+    if (std.contains('ax') || std.contains('ac') || std.contains('n')) {
+      return 'default';
+    }
+    final ops = rf.opDataRates
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (ops.isNotEmpty && SpeedLimitPreset.allValidRates.contains(ops.last)) {
+      return ops.last;
+    }
+    if (std == 'b') return '11';
+    if (std == 'g' || std == 'b,g' || std == 'a') return '54';
+    return 'default';
+  }
+
+  static ({
+    String standard,
+    String basicRates,
+    String opRates,
+    String mode11n,
+    String bandwidth,
+  }) _mapSpeedToZteRf(_ZteRfRaw existing, String speedRate, String uiWidth) {
+    final is5g = existing.band == '5';
+
+    String wireWidth;
+    switch (uiWidth) {
+      case '20':
+        wireWidth = '20MHz';
+        break;
+      case '40':
+        wireWidth = '40MHz';
+        break;
+      case '80':
+        wireWidth = is5g ? '80MHz' : 'Auto';
+        break;
+      default:
+        wireWidth = is5g ? '80MHz' : 'Auto';
+    }
+
+    if (speedRate == 'default') {
+      final fullStd = is5g
+          ? (existing.standard.contains('ax') ? 'a,n,ac,ax' : 'a,n,ac')
+          : (existing.standard.contains('ax') ? 'b,g,n,ax' : 'b,g,n');
+      return (
+        standard: fullStd,
+        basicRates: existing.basicDataRates.isEmpty
+            ? (is5g ? '6,12,24' : '1,2')
+            : existing.basicDataRates,
+        opRates: existing.opDataRates,
+        mode11n: '1',
+        bandwidth: wireWidth,
+      );
+    }
+
+    const bRates = ['1', '2', '5.5', '11'];
+    const gRates = ['6', '9', '12', '18', '24', '36', '48', '54'];
+
+    if (is5g) {
+      // 5 GHz supports 802.11a rates (6..54 Mbps)
+      final idx = gRates.indexOf(speedRate);
+      final allowed = idx >= 0 ? gRates.sublist(0, idx + 1) : const ['6'];
+      return (
+        standard: 'a',
+        basicRates: '6',
+        opRates: allowed.join(','),
+        mode11n: '0',
+        bandwidth: '20MHz',
+      );
+    }
+
+    if (bRates.contains(speedRate)) {
+      final idx = bRates.indexOf(speedRate);
+      final allowed = bRates.sublist(0, idx + 1);
+      return (
+        standard: 'b',
+        basicRates: idx == 0 ? '1' : '1,2',
+        opRates: allowed.join(','),
+        mode11n: '0',
+        bandwidth: '20MHz',
+      );
+    }
+
+    final gIdx = gRates.indexOf(speedRate);
+    final allowedG = gIdx >= 0 ? gRates.sublist(0, gIdx + 1) : gRates;
+    return (
+      standard: 'b,g',
+      basicRates: '1,2',
+      opRates: [...bRates, ...allowedG].join(','),
+      mode11n: '0',
+      bandwidth: '20MHz',
+    );
+  }
+}
+
+class _ZteRadioRaw {
+  final String id;
+  final String band;
+  final String bandWire;
+  final bool enabled;
+
+  const _ZteRadioRaw({
+    required this.id,
+    required this.band,
+    required this.bandWire,
+    required this.enabled,
+  });
+}
+
+class _ZteOnOffRaw {
+  final List<_ZteRadioRaw> radios;
+  final String timerEnable;
+  final String startHour;
+  final String startMin;
+  final String endHour;
+  final String endMin;
+
+  const _ZteOnOffRaw({
+    required this.radios,
+    required this.timerEnable,
+    required this.startHour,
+    required this.startMin,
+    required this.endHour,
+    required this.endMin,
+  });
+}
+
+class _ZteRfRaw {
+  final String id;
+  final String band;
+  final String bandWire;
+  final String standard;
+  final String basicDataRates;
+  final String opDataRates;
+  final String mode11n;
+  final String greenField;
+  final bool autoChannel;
+  final bool skipDfs;
+  final int channel;
+  final String sideBand;
+  final String bandwidth;
+  final String? muMimoEnable;
+  final String countryCode;
+  final String sgiEnabled;
+  final String beaconInterval;
+  final int txPowerPct;
+  final String preambleType;
+
+  const _ZteRfRaw({
+    required this.id,
+    required this.band,
+    required this.bandWire,
+    required this.standard,
+    required this.basicDataRates,
+    required this.opDataRates,
+    required this.mode11n,
+    required this.greenField,
+    required this.autoChannel,
+    required this.skipDfs,
+    required this.channel,
+    required this.sideBand,
+    required this.bandwidth,
+    required this.muMimoEnable,
+    required this.countryCode,
+    required this.sgiEnabled,
+    required this.beaconInterval,
+    required this.txPowerPct,
+    required this.preambleType,
+  });
+}
+
+class _ZteSsidRaw {
+  final String apId;
+  final String pskId;
+  final String band;
+  final int maxClients;
+  final bool passEncoded;
+
+  const _ZteSsidRaw({
+    required this.apId,
+    required this.pskId,
+    required this.band,
+    required this.maxClients,
+    required this.passEncoded,
+  });
+}

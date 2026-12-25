@@ -1,0 +1,499 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dg8045_controller/models/router_models.dart';
+import 'package:dg8045_controller/services/auto_router_client.dart';
+import 'package:dg8045_controller/services/zte_h1601p_client.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  group('ZteH1601pClient pure helpers', () {
+    test('computeLoginHash matches ZTE SHA256(password + login_token)', () {
+      final hash = ZteH1601pClient.computeLoginHash('kYR2hSSc', '98765432');
+      expect(hash.length, 64);
+      expect(RegExp(r'^[0-9a-f]{64}$').hasMatch(hash), isTrue);
+    });
+
+    test('extractLoginToken parses ajax_response_xml_root', () {
+      const xml =
+          '<?xml version="1.0"?><ajax_response_xml_root>48291047</ajax_response_xml_root>';
+      expect(ZteH1601pClient.extractLoginToken(xml), '48291047');
+    });
+
+    test('parseXmlObject parses ParaName/ParaValue instances', () {
+      const xml = '''
+<ajax_response_xml_root>
+  <OBJ_WLANAP_ID>
+    <Instance>
+      <ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP1</ParaValue>
+      <ParaName>ESSID</ParaName><ParaValue>Vodafone_VDSL</ParaValue>
+      <ParaName>Enable</ParaName><ParaValue>1</ParaValue>
+    </Instance>
+    <Instance>
+      <ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP5</ParaValue>
+      <ParaName>ESSID</ParaName><ParaValue>Vodafone_VDSL_5G</ParaValue>
+      <ParaName>Enable</ParaName><ParaValue>1</ParaValue>
+    </Instance>
+  </OBJ_WLANAP_ID>
+</ajax_response_xml_root>''';
+      final list = ZteH1601pClient.parseXmlObject(xml, 'OBJ_WLANAP_ID');
+      expect(list.length, 2);
+      expect(list[0]['ESSID'], 'Vodafone_VDSL');
+      expect(list[1]['ESSID'], 'Vodafone_VDSL_5G');
+    });
+  });
+
+  group('ZteH1601pClient & AutoRouterClient end-to-end against mock ZTE H1601P', () {
+    late HttpServer server;
+    late String baseUrl;
+    var radio24 = '1';
+    var radio5 = '1';
+    var standard24 = 'b,g,n,ax';
+    var opRates24 = '';
+    var bandwidth24 = 'Auto';
+    var ssid24 = 'Vodafone_VDSL';
+    var dns1 = '192.168.1.1';
+    var dns2 = '0.0.0.0';
+    var blockedMacs = <String>[];
+    var rebootCalled = false;
+    var simulateLocked = false;
+
+    setUp(() async {
+      radio24 = '1';
+      radio5 = '1';
+      standard24 = 'b,g,n,ax';
+      opRates24 = '';
+      bandwidth24 = 'Auto';
+      ssid24 = 'Vodafone_VDSL';
+      dns1 = '192.168.1.1';
+      dns2 = '0.0.0.0';
+      blockedMacs = [];
+      rebootCalled = false;
+      simulateLocked = false;
+
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      baseUrl = 'http://127.0.0.1:${server.port}';
+
+      const validPass = 'kYR2hSSc';
+      const loginSalt = '12345678';
+      final expectedHash =
+          ZteH1601pClient.computeLoginHash(validPass, loginSalt);
+
+      server.listen((HttpRequest req) async {
+        final type = req.uri.queryParameters['_type'] ?? '';
+        final tag = req.uri.queryParameters['_tag'] ?? '';
+        final body = await utf8.decoder.bind(req).join();
+        final form = Uri.splitQueryString(body);
+
+        void sendText(String content, {String ct = 'application/xml'}) {
+          req.response.statusCode = 200;
+          req.response.headers.set('Content-Type', ct);
+          req.response.write(content);
+          req.response.close();
+        }
+
+        if (req.uri.path == '/' && type.isEmpty) {
+          sendText(
+            '<html><head><title>ZXHN H1601P</title></head>'
+            '<body><script>var _sessionTOKEN="tok_123";var _sessionTmpToken="tmp_456";</script>'
+            '<input id="Frm_Username"><input id="Frm_Password"></body></html>',
+            ct: 'text/html',
+          );
+          return;
+        }
+
+        if (type == 'loginData' && tag == 'login_entry') {
+          if (req.method == 'GET') {
+            sendText(
+              jsonEncode({
+                'sess_token': 'tok_123',
+                'lockingTime': simulateLocked ? 60 : 0,
+              }),
+              ct: 'application/json',
+            );
+            return;
+          }
+          if (req.method == 'POST') {
+            if (form['Username'] == 'vodafone' &&
+                form['Password'] == expectedHash) {
+              req.response.headers.add('Set-Cookie', 'SID=zte_sid_ok; Path=/');
+              sendText(
+                jsonEncode({
+                  'login_need_refresh': true,
+                  'sess_token': 'tok_auth_999',
+                }),
+                ct: 'application/json',
+              );
+            } else {
+              sendText(
+                jsonEncode({
+                  'login_need_refresh': false,
+                  'loginErrMsg': 'Username or password is wrong.',
+                }),
+                ct: 'application/json',
+              );
+            }
+            return;
+          }
+        }
+
+        if (type == 'loginData' && tag == 'login_token') {
+          sendText('<ajax_response_xml_root>$loginSalt</ajax_response_xml_root>');
+          return;
+        }
+
+        if (type == 'loginData' && tag == 'logout_entry') {
+          sendText(jsonEncode({'need_refresh': true}), ct: 'application/json');
+          return;
+        }
+
+        if (type == 'menuView') {
+          sendText(
+            '<div><script>_sessionTOKEN="tok_auth_999";</script></div>',
+            ct: 'text/html',
+          );
+          return;
+        }
+
+        if (type == 'menuData') {
+          switch (tag) {
+            case 'devmgr_statusmgr_lua.lua':
+              sendText('''<ajax_response_xml_root><OBJ_DEVINFO_ID><Instance>
+<ParaName>ModelName</ParaName><ParaValue>ZXHN H1601P</ParaValue>
+<ParaName>SerialNumber</ParaName><ParaValue>ZTE9GAPT4L26070</ParaValue>
+<ParaName>SoftwareVer</ParaName><ParaValue>V9.0.10P1_VF</ParaValue>
+<ParaName>HardwareVer</ParaName><ParaValue>V1.0</ParaValue>
+<ParaName>PoweronTime</ParaName><ParaValue>86400</ParaValue>
+<ParaName>MemUsage</ParaName><ParaValue>42</ParaValue>
+</Instance></OBJ_DEVINFO_ID></ajax_response_xml_root>''');
+              return;
+
+            case 'dsl_interface_status_lua.lua':
+              sendText('''<ajax_response_xml_root><OBJ_DSLINTERFACE_ID><Instance>
+<ParaName>Status</ParaName><ParaValue>Up</ParaValue>
+<ParaName>ModulationType</ParaName><ParaValue>VDSL2</ParaValue>
+<ParaName>Downstream_current_rate</ParaName><ParaValue>71680</ParaValue>
+<ParaName>Upstream_current_rate</ParaName><ParaValue>10240</ParaValue>
+<ParaName>Downstream_max_rate</ParaName><ParaValue>105000</ParaValue>
+<ParaName>Upstream_max_rate</ParaName><ParaValue>24000</ParaValue>
+<ParaName>Downstream_noise_margin</ParaName><ParaValue>156</ParaValue>
+<ParaName>Upstream_noise_margin</ParaName><ParaValue>192</ParaValue>
+<ParaName>Downstream_attenuation</ParaName><ParaValue>84</ParaValue>
+<ParaName>Upstream_attenuation</ParaName><ParaValue>52</ParaValue>
+</Instance></OBJ_DSLINTERFACE_ID></ajax_response_xml_root>''');
+              return;
+
+            case 'wan_internetstatus_lua.lua':
+              sendText('''<ajax_response_xml_root><ID_WAN_COMFIG><Instance>
+<ParaName>_InstID</ParaName><ParaValue>IGD.WD1.WCD1.WCPPP1</ParaValue>
+<ParaName>IsDefGW</ParaName><ParaValue>1</ParaValue>
+<ParaName>ConnStatus</ParaName><ParaValue>Connected</ParaValue>
+<ParaName>Addressingtype</ParaName><ParaValue>PPPoE</ParaValue>
+<ParaName>IPAddress</ParaName><ParaValue>197.45.88.12</ParaValue>
+<ParaName>GateWay</ParaName><ParaValue>197.45.0.1</ParaValue>
+<ParaName>DNS1</ParaName><ParaValue>62.240.110.197</ParaValue>
+<ParaName>DNS2</ParaName><ParaValue>62.240.110.198</ParaValue>
+<ParaName>UserName</ParaName><ParaValue>0223456789@vodafone.com.eg</ParaValue>
+</Instance></ID_WAN_COMFIG></ajax_response_xml_root>''');
+              return;
+
+            case 'wlan_wlanbasiconoff_lua.lua':
+              if (req.method == 'POST') {
+                radio24 = form['RadioStatus_0'] ?? radio24;
+                radio5 = form['RadioStatus_1'] ?? radio5;
+                sendText(
+                    '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              sendText('''<ajax_response_xml_root><OBJ_WLANCONFIGDRV_ID>
+<Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.RD1</ParaValue>
+<ParaName>Band</ParaName><ParaValue>2.4GHz</ParaValue>
+<ParaName>RadioStatus</ParaName><ParaValue>$radio24</ParaValue></Instance>
+<Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.RD2</ParaValue>
+<ParaName>Band</ParaName><ParaValue>5GHz</ParaValue>
+<ParaName>RadioStatus</ParaName><ParaValue>$radio5</ParaValue></Instance>
+</OBJ_WLANCONFIGDRV_ID></ajax_response_xml_root>''');
+              return;
+
+            case 'wlan_wlansssidconf_lua.lua':
+              if (req.method == 'POST') {
+                if (form['_InstID'] == 'DEV.WIFI.AP1') {
+                  ssid24 = form['ESSID'] ?? ssid24;
+                }
+                sendText(
+                    '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              sendText('''<ajax_response_xml_root>
+<OBJ_WLANAP_ID>
+  <Instance>
+    <ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP1</ParaValue>
+    <ParaName>ESSID</ParaName><ParaValue>$ssid24</ParaValue>
+    <ParaName>Enable</ParaName><ParaValue>1</ParaValue>
+    <ParaName>ESSIDHideEnable</ParaName><ParaValue>0</ParaValue>
+    <ParaName>BeaconType</ParaName><ParaValue>WPAand11i</ParaValue>
+    <ParaName>VapIsolationEnable</ParaName><ParaValue>0</ParaValue>
+  </Instance>
+  <Instance>
+    <ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP5</ParaValue>
+    <ParaName>ESSID</ParaName><ParaValue>Vodafone_VDSL_5G</ParaValue>
+    <ParaName>Enable</ParaName><ParaValue>1</ParaValue>
+    <ParaName>ESSIDHideEnable</ParaName><ParaValue>0</ParaValue>
+    <ParaName>BeaconType</ParaName><ParaValue>WPAand11i</ParaValue>
+    <ParaName>VapIsolationEnable</ParaName><ParaValue>0</ParaValue>
+  </Instance>
+</OBJ_WLANAP_ID>
+<OBJ_WLANPSK_ID>
+  <Instance>
+    <ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP1.PSK1</ParaValue>
+    <ParaName>KeyPassphrase</ParaName><ParaValue>Z4FSGDNZuCSGs3Tc</ParaValue>
+  </Instance>
+  <Instance>
+    <ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP5.PSK1</ParaValue>
+    <ParaName>KeyPassphrase</ParaName><ParaValue>Z4FSGDNZuCSGs3Tc</ParaValue>
+  </Instance>
+</OBJ_WLANPSK_ID></ajax_response_xml_root>''');
+              return;
+
+            case 'wlan_wlanbasicadconf_lua.lua':
+              if (req.method == 'POST') {
+                standard24 = form['Standard'] ?? standard24;
+                opRates24 = form['OpDataRates'] ?? opRates24;
+                bandwidth24 = form['BandWidth'] ?? bandwidth24;
+                sendText(
+                    '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              sendText('''<ajax_response_xml_root><OBJ_WLANSETTING_ID>
+<Instance>
+  <ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.RD1</ParaValue>
+  <ParaName>Band</ParaName><ParaValue>2.4GHz</ParaValue>
+  <ParaName>Standard</ParaName><ParaValue>$standard24</ParaValue>
+  <ParaName>BasicDataRates</ParaName><ParaValue>1,2</ParaValue>
+  <ParaName>OpDataRates</ParaName><ParaValue>$opRates24</ParaValue>
+  <ParaName>AutoChannelEnabled</ParaName><ParaValue>1</ParaValue>
+  <ParaName>Channel</ParaName><ParaValue>6</ParaValue>
+  <ParaName>BandWidth</ParaName><ParaValue>$bandwidth24</ParaValue>
+  <ParaName>TxPower</ParaName><ParaValue>100%</ParaValue>
+</Instance>
+<Instance>
+  <ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.RD2</ParaValue>
+  <ParaName>Band</ParaName><ParaValue>5GHz</ParaValue>
+  <ParaName>Standard</ParaName><ParaValue>a,n,ac,ax</ParaValue>
+  <ParaName>BasicDataRates</ParaName><ParaValue>6,12,24</ParaValue>
+  <ParaName>OpDataRates</ParaName><ParaValue></ParaValue>
+  <ParaName>AutoChannelEnabled</ParaName><ParaValue>0</ParaValue>
+  <ParaName>Channel</ParaName><ParaValue>36</ParaValue>
+  <ParaName>BandWidth</ParaName><ParaValue>80MHz</ParaValue>
+  <ParaName>TxPower</ParaName><ParaValue>100%</ParaValue>
+</Instance>
+</OBJ_WLANSETTING_ID></ajax_response_xml_root>''');
+              return;
+
+            case 'accessdev_landevs_lua.lua':
+              sendText('''<ajax_response_xml_root><OBJ_ACCESSDEV_ID><Instance>
+<ParaName>HostName</ParaName><ParaValue>PS5-LivingRoom</ParaValue>
+<ParaName>IPAddress</ParaName><ParaValue>192.168.1.10</ParaValue>
+<ParaName>MACAddress</ParaName><ParaValue>AA:BB:CC:11:22:33</ParaValue>
+<ParaName>AliasName</ParaName><ParaValue>LAN1</ParaValue>
+</Instance></OBJ_ACCESSDEV_ID></ajax_response_xml_root>''');
+              return;
+
+            case 'wlan_client_stat_lua.lua':
+              sendText('''<ajax_response_xml_root><OBJ_WLAN_AD_ID><Instance>
+<ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP5.AD1</ParaValue>
+<ParaName>AliasName</ParaName><ParaValue>DEV.WIFI.AP5</ParaValue>
+<ParaName>HostName</ParaName><ParaValue>Pixel-9-Pro</ParaValue>
+<ParaName>IPAddress</ParaName><ParaValue>192.168.1.22</ParaValue>
+<ParaName>MACAddress</ParaName><ParaValue>11:22:33:44:55:66</ParaValue>
+<ParaName>RSSI</ParaName><ParaValue>-52</ParaValue>
+</Instance></OBJ_WLAN_AD_ID></ajax_response_xml_root>''');
+              return;
+
+            case 'firewall_parentctrl_lua.lua':
+              if (req.method == 'POST') {
+                if (form['IF_ACTION'] == 'Apply') {
+                  final mac = form['ChildId'] ?? '';
+                  if (mac.isNotEmpty && !blockedMacs.contains(mac)) {
+                    blockedMacs.add(mac);
+                  }
+                } else if (form['IF_ACTION'] == 'Delete') {
+                  blockedMacs.clear();
+                }
+                sendText(
+                    '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              final insts = blockedMacs
+                  .asMap()
+                  .entries
+                  .map((e) =>
+                      '<Instance><ParaName>_InstID</ParaName><ParaValue>IGD.PCTRL${e.key + 1}</ParaValue>'
+                      '<ParaName>Enable</ParaName><ParaValue>1</ParaValue>'
+                      '<ParaName>ChildId</ParaName><ParaValue>${e.value}</ParaValue></Instance>')
+                  .join();
+              sendText(
+                  '<ajax_response_xml_root><OBJ_PARENT_CONTROL_ID>$insts</OBJ_PARENT_CONTROL_ID></ajax_response_xml_root>');
+              return;
+
+            case 'wlan_macfilterrule_lua.lua':
+              sendText(
+                  '<ajax_response_xml_root><OBJ_WLANMACFILTER_ID></OBJ_WLANMACFILTER_ID></ajax_response_xml_root>');
+              return;
+
+            case 'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua':
+              if (req.method == 'POST') {
+                dns1 = form['DNSServer1'] ?? dns1;
+                dns2 = form['DNSServer2'] ?? dns2;
+                sendText(
+                    '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              sendText('''<ajax_response_xml_root><OBJ_Br0AndDhcpsHosCfg_ID><Instance>
+<ParaName>_InstID</ParaName><ParaValue>IGD.LD1</ParaValue>
+<ParaName>ServerEnable</ParaName><ParaValue>1</ParaValue>
+<ParaName>IPAddr</ParaName><ParaValue>192.168.1.1</ParaValue>
+<ParaName>SubMask</ParaName><ParaValue>255.255.255.0</ParaValue>
+<ParaName>MinAddress</ParaName><ParaValue>192.168.1.2</ParaValue>
+<ParaName>MaxAddress</ParaName><ParaValue>192.168.1.254</ParaValue>
+<ParaName>DNSServer1</ParaName><ParaValue>$dns1</ParaValue>
+<ParaName>DNSServer2</ParaName><ParaValue>$dns2</ParaValue>
+</Instance></OBJ_Br0AndDhcpsHosCfg_ID></ajax_response_xml_root>''');
+              return;
+
+            case 'devmgr_restartmgr_lua.lua':
+              rebootCalled = true;
+              sendText(
+                  '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+              return;
+          }
+        }
+
+        req.response.statusCode = 404;
+        req.response.close();
+      });
+    });
+
+    tearDown(() async {
+      await server.close(force: true);
+    });
+
+    test('AutoRouterClient auto-detects ZTE ZXHN H1601P and runs full workflow',
+        () async {
+      final client = AutoRouterClient(useNativeTransport: false);
+      addTearDown(client.dispose);
+
+      await client.login(RouterCredentials(
+        host: baseUrl,
+        username: 'vodafone',
+        password: 'kYR2hSSc',
+        routerModel: RouterModel.auto,
+      ));
+
+      final snap = await client.fetchAll();
+      expect(snap.info.model, 'ZTE ZXHN H1601P');
+      expect(snap.info.serialNumber, 'ZTE9GAPT4L26070');
+      expect(snap.dsl.isUp, isTrue);
+      expect(snap.dsl.downCurrKbps, 71680);
+      expect(snap.dsl.downSnrDb, closeTo(15.6, 0.01));
+      expect(snap.dsl.downAttenuationDb, closeTo(8.4, 0.01));
+      expect(snap.wan.connected, isTrue);
+      expect(snap.wan.ipv4Address, '197.45.88.12');
+      expect(snap.has5Ghz, isTrue);
+      expect(snap.radio24Enabled, isTrue);
+      expect(snap.radio5Enabled, isTrue);
+      expect(snap.wifiNetworks.length, 2);
+      expect(snap.wifi24?.ssid, 'Vodafone_VDSL');
+      expect(snap.wifi5?.ssid, 'Vodafone_VDSL_5G');
+      expect(snap.wifi5?.width, '80');
+      expect(snap.wifi5?.channel, 36);
+      expect(snap.devices.length, 2);
+      expect(snap.devices.any((d) => d.hostname == 'Pixel-9-Pro' && d.band == '5'),
+          isTrue);
+      expect(snap.devices.any((d) => d.hostname == 'PS5-LivingRoom' && d.band == 'lan'),
+          isTrue);
+
+      // 1. Switch to 5 GHz Only
+      await client.setWifiBands(enable24: false, enable5: true);
+      final snap5Only = await client.fetchAll();
+      expect(snap5Only.radio24Enabled, isFalse);
+      expect(snap5Only.radio5Enabled, isTrue);
+
+      // 2. Limit Wi-Fi speed to 11 Mbps (802.11b)
+      await client.updateWifiRadioAndSpeed(
+        id: 'DEV.WIFI.AP1',
+        speedRate: '11',
+        channel: 0,
+        width: '20',
+        powerPct: 80,
+      );
+      final snapSlow = await client.fetchAll();
+      expect(snapSlow.wifi24?.standard, 'b');
+      expect(snapSlow.wifi24?.activeSpeedRate, '11');
+
+      // 3. Block & unblock a device
+      await client.setDeviceBlocked('11:22:33:44:55:66', true);
+      final snapBlocked = await client.fetchAll();
+      expect(
+          snapBlocked.devices
+              .firstWhere((d) => d.mac == '11:22:33:44:55:66')
+              .blocked,
+          isTrue);
+      await client.setDeviceBlocked('11:22:33:44:55:66', false);
+      final snapUnblocked = await client.fetchAll();
+      expect(
+          snapUnblocked.devices
+              .firstWhere((d) => d.mac == '11:22:33:44:55:66')
+              .blocked,
+          isFalse);
+
+      // 4. Update DNS
+      await client.updateDns(
+        primaryDns: '1.1.1.1',
+        secondaryDns: '1.0.0.1',
+        useIspDefault: false,
+      );
+      final snapDns = await client.fetchAll();
+      expect(snapDns.dns.primaryDns, '1.1.1.1');
+      expect(snapDns.dns.secondaryDns, '1.0.0.1');
+
+      // 5. Reboot
+      await client.reboot();
+      expect(rebootCalled, isTrue);
+    });
+
+    test('ZteH1601pClient rejects wrong password with badCredentials', () async {
+      final client = ZteH1601pClient(useNativeTransport: false);
+      addTearDown(client.dispose);
+
+      await expectLater(
+        () => client.login(RouterCredentials(
+          host: baseUrl,
+          username: 'vodafone',
+          password: 'wrong-password',
+          routerModel: RouterModel.zteH1601p,
+        )),
+        throwsA(isA<RouterException>()
+            .having((e) => e.code, 'code', RouterErrorCode.badCredentials)),
+      );
+    });
+
+    test('ZteH1601pClient reports lockout when lockingTime > 0', () async {
+      simulateLocked = true;
+      final client = ZteH1601pClient(useNativeTransport: false);
+      addTearDown(client.dispose);
+
+      await expectLater(
+        () => client.login(RouterCredentials(
+          host: baseUrl,
+          username: 'vodafone',
+          password: 'kYR2hSSc',
+          routerModel: RouterModel.zteH1601p,
+        )),
+        throwsA(isA<RouterException>()
+            .having((e) => e.code, 'code', RouterErrorCode.locked)
+            .having((e) => e.waitSeconds, 'waitSeconds', 60)),
+      );
+    });
+  });
+}

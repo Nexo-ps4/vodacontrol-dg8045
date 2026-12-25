@@ -16,6 +16,7 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.util.Base64
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -26,10 +27,16 @@ import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.Socket
 import java.net.URL
+import java.security.KeyFactory
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.security.spec.X509EncodedKeySpec
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
@@ -41,6 +48,17 @@ import javax.net.ssl.X509TrustManager
 class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "com.vodacontrol.dg8045/http"
+
+        private const val DEFAULT_ZTE_RSA_PUBKEY_PEM =
+            "-----BEGIN PUBLIC KEY-----\n" +
+                "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAodPTerkUVCYmv28SOfRV\n" +
+                "7UKHVujx/HjCUTAWy9l0L5H0JV0LfDudTdMNPEKloZsNam3YrtEnq6jqMLJV4ASb\n" +
+                "1d6axmIgJ636wyTUS99gj4BKs6bQSTUSE8h/QkUYv4gEIt3saMS0pZpd90y6+B/9\n" +
+                "hZxZE/RKU8e+zgRqp1/762TB7vcjtjOwXRDEL0w71Jk9i8VUQ59MR1Uj5E8X3WIc\n" +
+                "fYSK5RWBkMhfaTRM6ozS9Bqhi40xlSOb3GBxCmliCifOJNLoO9kFoWgAIw5hkSIb\n" +
+                "GH+4Csop9Uy8VvmmB+B3ubFLN35qIa5OG5+SDXn4L7FeAA5lRiGxRi8tsWrtew8w\n" +
+                "nwIDAQAB\n" +
+                "-----END PUBLIC KEY-----"
     }
 
     private val executor = Executors.newCachedThreadPool()
@@ -79,15 +97,105 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "zteAesDecrypt" -> {
+                        val ciphertext = call.argument<String>("ciphertext") ?: ""
+                        val token = call.argument<String>("token") ?: ""
+                        try {
+                            result.success(zteAesDecrypt(ciphertext, token))
+                        } catch (t: Throwable) {
+                            result.error("CRYPTO_ERROR", t.message ?: t.toString(), null)
+                        }
+                    }
+
+                    "zteAesEncryptAndWrap" -> {
+                        val plaintext = call.argument<String>("plaintext") ?: ""
+                        val pem = call.argument<String>("rsaPubKeyPem")
+                        try {
+                            result.success(zteAesEncryptAndWrap(plaintext, pem))
+                        } catch (t: Throwable) {
+                            result.error("CRYPTO_ERROR", t.message ?: t.toString(), null)
+                        }
+                    }
+
+                    "zteRsaEncrypt" -> {
+                        val plaintext = call.argument<String>("plaintext") ?: ""
+                        val pem = call.argument<String>("rsaPubKeyPem")
+                        try {
+                            result.success(zteRsaEncrypt(plaintext, pem))
+                        } catch (t: Throwable) {
+                            result.error("CRYPTO_ERROR", t.message ?: t.toString(), null)
+                        }
+                    }
+
                     else -> result.notImplemented()
                 }
             }
     }
 
+    private fun sha256Bytes(input: String): ByteArray {
+        val md = MessageDigest.getInstance("SHA-256")
+        return md.digest(input.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun zteAesDecrypt(ciphertextBase64: String, sessionTmpToken: String): String {
+        val raw = Base64.decode(ciphertextBase64.trim(), Base64.DEFAULT)
+        if (raw.isEmpty() || raw.size % 16 != 0) return ciphertextBase64
+        val keyBytes = sha256Bytes(sessionTmpToken)
+        val ivBytes = sha256Bytes(sessionTmpToken.reversed()).copyOfRange(0, 16)
+        val cipher = Cipher.getInstance("AES/CBC/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(ivBytes))
+        val plain = cipher.doFinal(raw)
+        var end = plain.size
+        while (end > 0 && plain[end - 1].toInt() == 0) {
+            end--
+        }
+        return String(plain, 0, end, Charsets.UTF_8)
+    }
+
+    private fun zteRsaEncrypt(plaintext: String, rsaPubKeyPem: String?): String {
+        val pem = if (rsaPubKeyPem.isNullOrBlank()) DEFAULT_ZTE_RSA_PUBKEY_PEM else rsaPubKeyPem
+        val cleaned = pem
+            .replace("-----BEGIN PUBLIC KEY-----", "")
+            .replace("-----END PUBLIC KEY-----", "")
+            .replace("\\s+".toRegex(), "")
+        val keyBytes = Base64.decode(cleaned, Base64.DEFAULT)
+        val pubKey = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(keyBytes))
+        val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
+        cipher.init(Cipher.ENCRYPT_MODE, pubKey)
+        val enc = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(enc, Base64.NO_WRAP)
+    }
+
+    private fun zteAesEncryptAndWrap(plaintext: String, rsaPubKeyPem: String?): Map<String, String> {
+        val rng = SecureRandom()
+        fun randomDigits(len: Int): String =
+            (0 until len).map { ('0'.code + rng.nextInt(10)).toChar() }.joinToString("")
+
+        val cryptoKey = randomDigits(16)
+        val cryptoIv = randomDigits(16)
+        val keyBytes = sha256Bytes(cryptoKey)
+        val ivBytes = sha256Bytes(cryptoIv).copyOfRange(0, 16)
+
+        val src = plaintext.toByteArray(Charsets.UTF_8)
+        val paddedLen = if (src.isEmpty()) 16 else ((src.size + 15) / 16) * 16
+        val padded = ByteArray(paddedLen)
+        System.arraycopy(src, 0, padded, 0, src.size)
+
+        val cipher = Cipher.getInstance("AES/CBC/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(ivBytes))
+        val encBytes = cipher.doFinal(padded)
+        val encBase64 = Base64.encodeToString(encBytes, Base64.NO_WRAP)
+        val wrappedKey = zteRsaEncrypt("$cryptoKey+$cryptoIv", rsaPubKeyPem)
+        return mapOf(
+            "ciphertext" to encBase64,
+            "encode" to wrappedKey,
+        )
+    }
+
     /**
      * Runs a hidden 1x1 WebView to execute the router's own JavaScript login form
-     * (handles any ISP-customized Huawei DG8045 password hashing), then extracts
-     * the authenticated session cookie and fresh CSRF tokens for fast native API calls.
+     * (handles both Huawei DG8045 and ZTE ZXHN H1601P ISP-customized login flows),
+     * then extracts authenticated session cookies and CSRF/ZTE session tokens.
      */
     @SuppressLint("SetJavaScriptEnabled")
     private fun performWebViewLogin(
@@ -157,6 +265,8 @@ class MainActivity : FlutterActivity() {
                             "message" to obj.optString("message", ""),
                             "csrfParam" to obj.optString("csrfParam", ""),
                             "csrfToken" to obj.optString("csrfToken", ""),
+                            "sessionToken" to obj.optString("sessionToken", ""),
+                            "sessionTmpToken" to obj.optString("sessionTmpToken", ""),
                             "debug" to obj.optString("debug", ""),
                         )
                         cleanupAndReply(map)
@@ -186,27 +296,44 @@ class MainActivity : FlutterActivity() {
               var submitted = false;
               var ticks = 0;
 
-              function readCsrf() {
-                var p = '', t = '';
+              function readTokens() {
+                var p = '', t = '', st = '', stmp = '';
                 try {
                   if (typeof utilGetCsrf === 'function') {
                     var c = utilGetCsrf();
-                    if (c && c.csrf_param && c.csrf_token) return { p: c.csrf_param, t: c.csrf_token };
+                    if (c && c.csrf_param && c.csrf_token) { p = c.csrf_param; t = c.csrf_token; }
                   }
                 } catch(_) {}
                 try {
                   var mp = document.querySelector('meta[name="csrf_param"]');
                   var mt = document.querySelector('meta[name="csrf_token"]');
-                  if (mp) p = mp.getAttribute('content') || '';
-                  if (mt) t = mt.getAttribute('content') || '';
+                  if (!p && mp) p = mp.getAttribute('content') || '';
+                  if (!t && mt) t = mt.getAttribute('content') || '';
                 } catch(_) {}
-                return { p: p, t: t };
+                try {
+                  if (typeof _sessionTOKEN !== 'undefined' && _sessionTOKEN) st = String(_sessionTOKEN);
+                  if (typeof _sessionTmpToken !== 'undefined' && _sessionTmpToken) stmp = String(_sessionTmpToken);
+                } catch(_) {}
+                try {
+                  if (!st) {
+                    var html = document.documentElement ? document.documentElement.innerHTML : '';
+                    var m1 = html.match(/_sessionTOKEN\s*=\s*['"]([^'"]+)['"]/);
+                    if (m1) st = m1[1];
+                    var m2 = html.match(/_sessionTmpToken\s*=\s*['"]([^'"]+)['"]/);
+                    if (m2) stmp = m2[1];
+                  }
+                } catch(_) {}
+                return { p: p, t: t, st: st, stmp: stmp };
               }
 
               function setVal(el, val) {
                 if (!el) return;
                 try { el.focus(); } catch(_) {}
-                el.value = val;
+                try {
+                  var proto = Object.getPrototypeOf(el);
+                  var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+                  if (desc && desc.set) desc.set.call(el, val); else el.value = val;
+                } catch(_) { el.value = val; }
                 try { el.dispatchEvent(new Event('input', { bubbles: true })); } catch(_) {}
                 try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch(_) {}
                 try { el.dispatchEvent(new Event('keyup', { bubbles: true })); } catch(_) {}
@@ -219,12 +346,14 @@ class MainActivity : FlutterActivity() {
 
               function send(status, message, debug) {
                 clearInterval(timer);
-                var c = readCsrf();
+                var tk = readTokens();
                 VodaBridge.onResult(JSON.stringify({
                   status: status,
                   message: message || '',
-                  csrfParam: c.p,
-                  csrfToken: c.t,
+                  csrfParam: tk.p,
+                  csrfToken: tk.t,
+                  sessionToken: tk.st,
+                  sessionTmpToken: tk.stmp,
                   debug: debug || (location.href + ' | ' + document.title)
                 }));
               }
@@ -232,19 +361,37 @@ class MainActivity : FlutterActivity() {
               var timer = setInterval(function() {
                 ticks++;
                 try {
-                  var loginWin = document.getElementById('login_window');
+                  var loginWin = document.getElementById('login_window')
+                    || document.getElementById('loginWrapper')
+                    || document.getElementById('loginArea');
                   var userEl = document.getElementById('index_username')
+                    || document.getElementById('Frm_Username')
                     || document.querySelector('input[id*="user" i], input[name*="user" i], input[type="text"]');
                   var passEl = document.getElementById('password')
+                    || document.getElementById('Frm_Password')
                     || document.querySelector('input[type="password"]');
                   var btnEl = document.getElementById('loginbtn')
+                    || document.getElementById('LoginId')
                     || document.querySelector('button[type="submit"], input[type="submit"], input[id*="login" i], button[id*="login" i], a[id*="login" i]');
                   var forceBtn = document.getElementById('setfirstbutton');
                   var errEl = document.getElementById('errorCategory')
-                    || document.querySelector('.error_message, .login_error, [id*="error" i]');
-                  var errText = errEl ? (errEl.innerText || errEl.textContent || '').trim() : '';
+                    || document.getElementById('login_error_hint')
+                    || document.getElementById('errmsg')
+                    || document.querySelector('.error_message, .login_error, #login_error, [id*="error" i]');
+                  var errText = errEl && errEl.offsetParent !== null
+                    ? (errEl.innerText || errEl.textContent || '').trim()
+                    : '';
 
-                  var loggedInDom = (!loginWin && !passEl && (
+                  var zteLoggedIn = !!(
+                    document.getElementById('mmHome')
+                    || document.getElementById('mmInternet')
+                    || document.getElementById('mmLocalnet')
+                    || document.getElementById('mmManager')
+                    || document.getElementById('LogOffLnk')
+                    || document.getElementById('logout')
+                  );
+
+                  var loggedInDom = zteLoggedIn || (!loginWin && !passEl && (
                     document.getElementById('wizard_wifi_title')
                     || location.href.indexOf('home.html') !== -1
                     || location.href.indexOf('advance.html') !== -1
@@ -265,11 +412,11 @@ class MainActivity : FlutterActivity() {
 
                   if (submitted && errText.length > 0) {
                     var low = errText.toLowerCase();
-                    if (low.indexOf('minute') !== -1 || low.indexOf('lock') !== -1 || low.indexOf('wait') !== -1) {
+                    if (low.indexOf('minute') !== -1 || low.indexOf('lock') !== -1 || low.indexOf('wait') !== -1 || low.indexOf('second') !== -1) {
                       send('locked', errText);
                       return;
                     }
-                    if (low.indexOf('already') !== -1 || low.indexOf('another') !== -1 || low.indexOf('logged in') !== -1) {
+                    if (low.indexOf('already') !== -1 || low.indexOf('another') !== -1 || low.indexOf('logged in') !== -1 || low.indexOf('maximum') !== -1) {
                       send('session_busy', errText);
                       return;
                     }
@@ -285,7 +432,7 @@ class MainActivity : FlutterActivity() {
                     submitted = true;
                     setTimeout(function() {
                       try { btnEl.click(); } catch(_) {}
-                    }, 180);
+                    }, 200);
                     return;
                   }
                 } catch(e) {

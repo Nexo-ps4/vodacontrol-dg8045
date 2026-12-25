@@ -1,14 +1,23 @@
-// Data models for the Huawei DG8045 (Vodafone) Router Controller.
+// Data models for the VodaControl Router Controller
+// (ZTE ZXHN H1601P Wi-Fi 6 + Huawei DG8045).
+
+enum RouterModel {
+  auto,
+  zteH1601p,
+  huaweiDg8045,
+}
 
 class RouterCredentials {
   final String host;
   final String username;
   final String password;
+  final RouterModel routerModel;
 
   const RouterCredentials({
     required this.host,
     required this.username,
     required this.password,
+    this.routerModel = RouterModel.auto,
   });
 
   String get cleanHost {
@@ -274,9 +283,15 @@ class WifiSsidConfig {
 
   bool get isEnabled => radioEnabled && ssidEnabled;
 
-  /// Returns active speed limit rate ('1'..'54') or 'default' when running full 802.11n speed.
+  /// Returns active speed limit rate ('1'..'54') or 'default' when running full 802.11n/ac/ax speed.
   String get activeSpeedRate {
-    if (standard == 'b/g/n' || standard == 'g/n' || standard == 'n') {
+    final s = standard.toLowerCase();
+    if (s.contains('ax') ||
+        s.contains('ac') ||
+        s == 'b/g/n' ||
+        s == 'b,g,n' ||
+        s == 'g/n' ||
+        s == 'n') {
       return 'default';
     }
     final cleaned = maxBitRate.trim();

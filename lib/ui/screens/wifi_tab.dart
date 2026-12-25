@@ -55,7 +55,9 @@ class _WifiTabState extends State<WifiTab> {
         ? w.activeSpeedRate
         : 'default';
     _channel = w.band == '5' ? w.channel : w.channel.clamp(0, 13);
-    _width = ['20', '20_40', '40'].contains(w.width) ? w.width : '20_40';
+    _width = ['20', '20_40', '40', '80'].contains(w.width)
+        ? w.width
+        : (w.band == '5' ? '80' : '20_40');
     _powerPct = w.powerPct.clamp(20, 100);
   }
 
@@ -465,7 +467,7 @@ class _WifiTabState extends State<WifiTab> {
                     child: ElevatedButton.icon(
                       onPressed: widget.controller.isBusy
                           ? null
-                          : () => _applySpeedAndRadio(snap.wifi24 ?? active),
+                          : () => _applySpeedAndRadio(active),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.transparent,
                         shadowColor: Colors.transparent,
@@ -689,38 +691,56 @@ class _WifiTabState extends State<WifiTab> {
                   Row(
                     children: [
                       Expanded(
-                        child: DropdownButtonFormField<int>(
-                          initialValue: _channel.clamp(0, 13),
-                          decoration: InputDecoration(labelText: s.channelLabel),
-                          items: [
-                            DropdownMenuItem(
-                                value: 0, child: Text(s.channelAuto)),
-                            ...List.generate(
-                              13,
-                              (i) => DropdownMenuItem(
-                                  value: i + 1, child: Text('CH ${i + 1}')),
-                            ),
-                          ],
-                          onChanged: (v) {
-                            if (v != null) setState(() => _channel = v);
-                          },
-                        ),
+                        child: Builder(builder: (context) {
+                          final channels = active.band == '5'
+                              ? const [0, 36, 40, 44, 48, 52, 56, 60, 64, 100, 149, 153, 157, 161]
+                              : List.generate(14, (i) => i);
+                          final safeCh =
+                              channels.contains(_channel) ? _channel : 0;
+                          return DropdownButtonFormField<int>(
+                            initialValue: safeCh,
+                            decoration:
+                                InputDecoration(labelText: s.channelLabel),
+                            items: channels
+                                .map((ch) => DropdownMenuItem(
+                                      value: ch,
+                                      child: Text(ch == 0
+                                          ? s.channelAuto
+                                          : 'CH $ch'),
+                                    ))
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) setState(() => _channel = v);
+                            },
+                          );
+                        }),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
-                        child: DropdownButtonFormField<String>(
-                          initialValue: _width,
-                          decoration: InputDecoration(labelText: s.channelWidth),
-                          items: const [
-                            DropdownMenuItem(value: '20', child: Text('20 MHz')),
-                            DropdownMenuItem(
-                                value: '20_40', child: Text('20/40 MHz')),
-                            DropdownMenuItem(value: '40', child: Text('40 MHz')),
-                          ],
-                          onChanged: (v) {
-                            if (v != null) setState(() => _width = v);
-                          },
-                        ),
+                        child: Builder(builder: (context) {
+                          final widths = active.band == '5'
+                              ? const ['20', '40', '80']
+                              : const ['20', '20_40', '40'];
+                          final safeW = widths.contains(_width)
+                              ? _width
+                              : widths.last;
+                          return DropdownButtonFormField<String>(
+                            initialValue: safeW,
+                            decoration:
+                                InputDecoration(labelText: s.channelWidth),
+                            items: widths
+                                .map((w) => DropdownMenuItem(
+                                      value: w,
+                                      child: Text(w == '20_40'
+                                          ? '20/40 MHz'
+                                          : '$w MHz'),
+                                    ))
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) setState(() => _width = v);
+                            },
+                          );
+                        }),
                       ),
                     ],
                   ),

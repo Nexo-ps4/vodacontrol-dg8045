@@ -9,8 +9,11 @@ class AppStrings {
 
   // Brand & Login
   String get appTitle => 'VodaControl';
-  String get appSubtitle =>
-      t('تحكم كامل في راوتر فودافون DG8045', 'Complete Vodafone DG8045 Control');
+  String get appSubtitle => t(
+      'تحكم كامل في راوتر فودافون ZTE H1601P Wi-Fi 6 و Huawei DG8045',
+      'Unified Vodafone ZTE H1601P Wi-Fi 6 & Huawei DG8045 Control');
+  String get routerModelLabel => t('موديل الراوتر', 'Router Model');
+  String get routerModelAuto => t('تلقائي', 'Auto');
   String get routerIpLabel => t('عنوان الراوتر (IP)', 'Router IP Address');
   String get usernameLabel => t('اسم المستخدم', 'Username');
   String get passwordLabel => t('كلمة مرور صفحة الراوتر', 'Router Admin Password');

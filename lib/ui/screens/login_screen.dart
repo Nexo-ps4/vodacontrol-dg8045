@@ -73,7 +73,12 @@ class _LoginScreenState extends State<LoginScreen> {
     }
 
     final err = await widget.controller.connectReal(
-      RouterCredentials(host: host, username: user, password: pass),
+      RouterCredentials(
+        host: host,
+        username: user,
+        password: pass,
+        routerModel: widget.controller.savedRouterModel,
+      ),
     );
     if (err != null && mounted) {
       showVividSnack(context, err, isError: true);
@@ -142,7 +147,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       const VividBadge(
-                        label: 'DG8045 • VODAFONE',
+                        label: 'ZTE H1601P • DG8045',
                         color: VividPalette.crimson,
                         icon: Icons.router_rounded,
                       ),
@@ -234,7 +239,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         Text(
                           s.appSubtitle,
                           style: TextStyle(
-                            fontSize: 14.5,
+                            fontSize: 14,
                             color: Colors.white.withValues(alpha: 0.92),
                             fontWeight: FontWeight.w500,
                           ),
@@ -251,6 +256,38 @@ class _LoginScreenState extends State<LoginScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          Text(
+                            s.routerModelLabel,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              (RouterModel.auto, s.routerModelAuto, VividPalette.cyan),
+                              (RouterModel.zteH1601p, 'ZTE H1601P', VividPalette.violet),
+                              (RouterModel.huaweiDg8045, 'Huawei DG8045', VividPalette.crimson),
+                            ].map((entry) {
+                              final (model, label, color) = entry;
+                              final selected = c.savedRouterModel == model;
+                              return ChoiceChip(
+                                label: Text(label),
+                                selected: selected,
+                                selectedColor: color.withValues(alpha: 0.22),
+                                labelStyle: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12.5,
+                                  color: selected ? color : null,
+                                ),
+                                onSelected: (_) => c.setRouterModel(model),
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 14),
                           TextField(
                             controller: _hostCtrl,
                             keyboardType: TextInputType.url,

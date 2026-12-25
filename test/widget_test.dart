@@ -1,0 +1,71 @@
+import 'package:dg8045_controller/core/app_controller.dart';
+import 'package:dg8045_controller/main.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  testWidgets('Bilingual login, demo mode, and all 5 vivid tabs render cleanly',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = AppController();
+
+    await tester.pumpWidget(VodaControlApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    // Verify Arabic login screen renders by default
+    expect(find.text('VodaControl'), findsOneWidget);
+    expect(find.text('اتصال بالراوتر'), findsOneWidget);
+
+    // Toggle to English
+    await tester.tap(find.text('English'));
+    await tester.pumpAndSettle();
+    expect(find.text('Connect to Router'), findsOneWidget);
+
+    // Enter Demo Mode
+    await tester.ensureVisible(find.text('Try Interactive Demo Mode'));
+    await tester.tap(find.text('Try Interactive Demo Mode'));
+    await tester.pumpAndSettle();
+
+    // Verify Dashboard renders
+    expect(find.text('DEMO MODE'), findsOneWidget);
+    expect(find.text('DSL Line Speed'), findsOneWidget);
+
+    Finder navTab(String label) => find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text(label),
+        );
+
+    // Navigate through all 5 bottom navigation tabs
+    await tester.tap(navTab('Devices'));
+    await tester.pumpAndSettle();
+    expect(find.text('Galaxy-S24-Ultra'), findsOneWidget);
+
+    await tester.tap(navTab('Wi-Fi'));
+    await tester.pumpAndSettle();
+    expect(find.text('Wi-Fi Radio Power'), findsOneWidget);
+    await tester.drag(find.byType(ListView).first, const Offset(0, -500));
+    await tester.pumpAndSettle();
+    expect(find.text('Wi-Fi Speed Limiter (Data Saver)'), findsOneWidget);
+
+    await tester.tap(navTab('Network'));
+    await tester.pumpAndSettle();
+    expect(find.text('Internet Connection (WAN / PPPoE)'), findsOneWidget);
+
+    await tester.tap(navTab('Tools'));
+    await tester.pumpAndSettle();
+    expect(find.text('Language & Appearance'), findsOneWidget);
+
+    // Switch back to Arabic from Tools
+    await tester.tap(find.text('العربية'));
+    await tester.pumpAndSettle();
+    expect(find.text('اللغة والمظهر'), findsOneWidget);
+
+    // Toggle light/dark theme
+    await controller.toggleTheme();
+    await tester.pumpAndSettle();
+    expect(controller.isDarkMode, isFalse);
+
+    controller.dispose();
+  });
+}

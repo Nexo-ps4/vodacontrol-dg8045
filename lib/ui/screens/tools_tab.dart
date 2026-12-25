@@ -1,0 +1,341 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+
+import '../../core/app_controller.dart';
+import '../../core/theme.dart';
+import '../widgets/vivid_widgets.dart';
+
+class ToolsTab extends StatefulWidget {
+  final AppController controller;
+
+  const ToolsTab({super.key, required this.controller});
+
+  @override
+  State<ToolsTab> createState() => _ToolsTabState();
+}
+
+class _ToolsTabState extends State<ToolsTab> {
+  bool _showLogs = false;
+
+  Future<void> _openChangePasswordDialog() async {
+    final s = widget.controller.strings;
+    final oldCtrl = TextEditingController();
+    final newCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+
+    final submitted = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.changeAdminPass),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: oldCtrl,
+                obscureText: true,
+                textDirection: TextDirection.ltr,
+                decoration: InputDecoration(labelText: s.oldPass),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: newCtrl,
+                obscureText: true,
+                textDirection: TextDirection.ltr,
+                decoration: InputDecoration(labelText: s.newPass),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: confirmCtrl,
+                obscureText: true,
+                textDirection: TextDirection.ltr,
+                decoration: InputDecoration(labelText: s.confirmPass),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(s.cancel)),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(s.save),
+          ),
+        ],
+      ),
+    );
+
+    if (submitted == true && mounted) {
+      if (newCtrl.text != confirmCtrl.text) {
+        showVividSnack(context, s.passMismatch, isError: true);
+      } else {
+        final err = await widget.controller.runAction(
+          (c) => c.changeAdminPassword(oldCtrl.text, newCtrl.text),
+          refreshAfter: false,
+        );
+        if (mounted) {
+          showVividSnack(context, err ?? s.passChangedMsg,
+              isError: err != null);
+        }
+      }
+    }
+
+    oldCtrl.dispose();
+    newCtrl.dispose();
+    confirmCtrl.dispose();
+  }
+
+  Future<void> _confirmReboot() async {
+    final s = widget.controller.strings;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.rebootConfirmTitle),
+        content: Text(s.rebootConfirmBody),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(s.cancel)),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(s.confirm),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final err = await widget.controller.runAction(
+      (c) => c.reboot(),
+      refreshAfter: widget.controller.isDemo,
+    );
+    if (!mounted) return;
+    if (err != null) {
+      showVividSnack(context, err, isError: true);
+    } else {
+      showVividSnack(context, s.rebootSentMsg);
+      if (!widget.controller.isDemo) {
+        await widget.controller.disconnect();
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final s = c.strings;
+    final logs = c.apiLogs;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+      children: [
+        // 1. Language & Vivid Appearance
+        SectionHeader(title: s.appearanceLang, accent: VividPalette.violet),
+        Card(
+          child: Column(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.translate_rounded,
+                    color: VividPalette.violet),
+                title: Text(s.languageLabel,
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                trailing: SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: true, label: Text('العربية')),
+                    ButtonSegment(value: false, label: Text('English')),
+                  ],
+                  selected: {c.isArabic},
+                  onSelectionChanged: (set) => c.setLanguage(set.first),
+                ),
+              ),
+              const Divider(height: 1),
+              SwitchListTile.adaptive(
+                secondary: Icon(
+                  c.isDarkMode
+                      ? Icons.dark_mode_rounded
+                      : Icons.light_mode_rounded,
+                  color: VividPalette.amber,
+                ),
+                title: Text(s.darkThemeLabel,
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                value: c.isDarkMode,
+                activeTrackColor: VividPalette.crimson,
+                onChanged: (_) => c.toggleTheme(),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+
+        // 2. Router Maintenance & Security
+        SectionHeader(title: s.routerActions, accent: VividPalette.crimson),
+        Card(
+          child: Column(
+            children: [
+              ListTile(
+                leading: Container(
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
+                    color: VividPalette.cyan.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(Icons.password_rounded,
+                      color: VividPalette.cyan),
+                ),
+                title: Text(s.changeAdminPass,
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: _openChangePasswordDialog,
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: Container(
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
+                    color: VividPalette.amber.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(Icons.restart_alt_rounded,
+                      color: VividPalette.amber),
+                ),
+                title: Text(s.rebootRouter,
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text(
+                  s.t('إعادة تشغيل الراوتر وتحديث الاتصال',
+                      'Restart router hardware & re-sync DSL'),
+                  style: const TextStyle(fontSize: 12),
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: _confirmReboot,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+
+        // 3. Diagnostics & API Logs
+        SectionHeader(
+          title: s.apiLogsTitle,
+          accent: VividPalette.cyan,
+          trailing: TextButton(
+            onPressed: () => setState(() => _showLogs = !_showLogs),
+            child: Text(_showLogs
+                ? s.t('إخفاء', 'Hide')
+                : s.t('عرض (${logs.length})', 'Show (${logs.length})')),
+          ),
+        ),
+        if (_showLogs)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        c.activeBaseUrl,
+                        textDirection: TextDirection.ltr,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: VividPalette.cyan,
+                        ),
+                      ),
+                      const Spacer(),
+                      TextButton.icon(
+                        onPressed: () {
+                          final text = logs
+                              .map((l) =>
+                                  '[${l.timestamp.toIso8601String()}] ${l.method} ${l.path} (${l.statusCode ?? "-"}) ${l.summary}')
+                              .join('\n');
+                          Clipboard.setData(ClipboardData(text: text));
+                          showVividSnack(context, s.copiedMsg);
+                        },
+                        icon: const Icon(Icons.copy_rounded, size: 16),
+                        label: Text(s.t('نسخ', 'Copy')),
+                      ),
+                      TextButton(
+                        onPressed: c.clearLogs,
+                        child: Text(s.clearLogs),
+                      ),
+                    ],
+                  ),
+                  const Divider(),
+                  if (logs.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Center(
+                        child: Text(s.t('لا توجد سجلات بعد', 'No logs yet')),
+                      ),
+                    )
+                  else
+                    ...logs.take(25).map((entry) => Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              VividBadge(
+                                label: '${entry.method} ${entry.statusCode ?? ""}',
+                                color: entry.isError
+                                    ? VividPalette.rose
+                                    : VividPalette.emerald,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      entry.path,
+                                      textDirection: TextDirection.ltr,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                        fontFamily: 'monospace',
+                                      ),
+                                    ),
+                                    Text(
+                                      entry.summary,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurface
+                                            .withValues(alpha: 0.65),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        )),
+                ],
+              ),
+            ),
+          ),
+        const SizedBox(height: 24),
+
+        // 4. Logout Button
+        OutlinedButton.icon(
+          onPressed: c.disconnect,
+          style: OutlinedButton.styleFrom(
+            foregroundColor: VividPalette.rose,
+            side: const BorderSide(color: VividPalette.rose, width: 1.5),
+            padding: const EdgeInsets.symmetric(vertical: 15),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          ),
+          icon: const Icon(Icons.logout_rounded),
+          label: Text(
+            s.logoutBtn,
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+          ),
+        ),
+      ],
+    );
+  }
+}

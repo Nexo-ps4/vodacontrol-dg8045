@@ -1,0 +1,207 @@
+import '../models/router_models.dart';
+
+/// Bilingual Arabic (RTL) and English (LTR) strings for VodaControl DG8045.
+class AppStrings {
+  final bool isAr;
+  const AppStrings(this.isAr);
+
+  String t(String ar, String en) => isAr ? ar : en;
+
+  // Brand & Login
+  String get appTitle => 'VodaControl';
+  String get appSubtitle =>
+      t('تحكم كامل في راوتر فودافون DG8045', 'Complete Vodafone DG8045 Control');
+  String get routerIpLabel => t('عنوان الراوتر (IP)', 'Router IP Address');
+  String get usernameLabel => t('اسم المستخدم', 'Username');
+  String get passwordLabel => t('كلمة مرور صفحة الراوتر', 'Router Admin Password');
+  String get passwordHint =>
+      t('مكتوبة على الملصق خلف الراوتر', 'Printed on the sticker behind your router');
+  String get rememberMe => t('تذكّر بيانات الدخول', 'Remember credentials');
+  String get connectBtn => t('اتصال بالراوتر', 'Connect to Router');
+  String get connecting => t('جاري الاتصال...', 'Connecting...');
+  String get demoBtn => t('تجربة التطبيق بدون راوتر (وضع التجربة)', 'Try Interactive Demo Mode');
+  String get demoBadge => t('وضع التجربة', 'DEMO MODE');
+  String get wifiTip => t(
+      'تأكد من اتصالك بشبكة واي فاي الراوتر أولاً',
+      'Make sure your phone is connected to your router Wi-Fi first');
+
+  // Navigation Tabs
+  String get tabDashboard => t('الرئيسية', 'Dashboard');
+  String get tabDevices => t('الأجهزة', 'Devices');
+  String get tabWifi => t('الواي فاي', 'Wi-Fi');
+  String get tabNetwork => t('الشبكة', 'Network');
+  String get tabTools => t('الأدوات', 'Tools');
+
+  // Dashboard
+  String get dslLineSpeed => t('سرعة خط الـ VDSL / DSL', 'DSL Line Speed');
+  String get download => t('التحميل', 'Download');
+  String get upload => t('الرفع', 'Upload');
+  String get maxAttainable => t('أقصى سرعة يتحملها الخط', 'Max Attainable');
+  String get lineHealth => t('جودة وحالة الخط', 'Line Quality & Health');
+  String get snrMargin => t('هامش التشويش (SNR)', 'SNR Margin');
+  String get attenuation => t('التشويش/البُعد (Attenuation)', 'Line Attenuation');
+  String get modulation => t('نوع الإشارة', 'Modulation');
+  String get statusOnline => t('متصل بالإنترنت', 'Internet Online');
+  String get statusOffline => t('غير متصل', 'Disconnected');
+  String get uptime => t('مدة التشغيل', 'Uptime');
+  String get ramUsage => t('الذاكرة', 'RAM');
+  String get cpuTemp => t('الحرارة', 'Temp');
+  String get quickActions => t('تحكم سريع', 'Quick Actions');
+  String get renewIp => t('تغيير الـ IP', 'Renew IP');
+  String get rebootRouter => t('ريستارت الراوتر', 'Reboot Router');
+  String get wifiToggle => t('الواي فاي', 'Wi-Fi Radio');
+  String get speedControl => t('تحديد السرعة', 'Speed Limit');
+  String get connectedDevices => t('الأجهزة المتصلة', 'Connected Devices');
+  String get blockedDevices => t('أجهزة محظورة', 'Blocked Devices');
+  String get routerDetails => t('بيانات الراوتر والاتصال', 'Router & WAN Details');
+  String get publicIp => t('الـ IP العام', 'Public IP');
+  String get gateway => t('البوابة (Gateway)', 'Gateway');
+  String get firmware => t('إصدار السوفت وير', 'Firmware');
+  String get serial => t('السيريال', 'Serial');
+  String get pppUser => t('حساب الخدمة', 'PPPoE Account');
+
+  String healthLabel(LineHealthLevel level) {
+    switch (level) {
+      case LineHealthLevel.excellent:
+        return t('ممتاز', 'Excellent');
+      case LineHealthLevel.good:
+        return t('جيد جداً', 'Very Good');
+      case LineHealthLevel.fair:
+        return t('متوسط', 'Fair');
+      case LineHealthLevel.poor:
+        return t('ضعيف', 'Poor');
+      case LineHealthLevel.down:
+        return t('مفصول', 'Down');
+    }
+  }
+
+  String healthAdvice(LineHealthLevel level) {
+    switch (level) {
+      case LineHealthLevel.excellent:
+        return t('إشارة الخط نقية جداً وثابتة لأعلى سرعة بدون تقطيع.',
+            'Clean and rock-solid signal for peak speeds with zero drops.');
+      case LineHealthLevel.good:
+        return t('جودة الخط جيدة ومستقرة للاستخدام والألعاب.',
+            'Stable line quality, great for streaming and gaming.');
+      case LineHealthLevel.fair:
+        return t('الخط مقبول لكن قد يحدث تقطيع بسيط وقت الضغط. راجع السلك والاسبليتر.',
+            'Acceptable line; occasional drops possible. Check cable & splitter.');
+      case LineHealthLevel.poor:
+        return t('تشويش عالي على الخط! افحص الوصلات الداخلية أو تواصل مع فودافون.',
+            'High noise on the line! Inspect indoor wiring or contact Vodafone.');
+      case LineHealthLevel.down:
+        return t('كابل التليفون مفصول أو لا توجد إشارة DSL حالياً.',
+            'Telephone cable unplugged or no DSL sync detected.');
+    }
+  }
+
+  // Devices
+  String get searchDevices => t('ابحث بالاسم أو الـ IP أو MAC...', 'Search by name, IP, or MAC...');
+  String get filterAll => t('الكل', 'All');
+  String get filterOnline => t('متصل الآن', 'Online');
+  String get filterBlocked => t('محظور', 'Blocked');
+  String get filterWifi => t('واي فاي', 'Wi-Fi');
+  String get filterLan => t('كابل LAN', 'Ethernet');
+  String get blockDevice => t('حظر', 'Block');
+  String get unblockDevice => t('فك الحظر', 'Unblock');
+  String get scheduleAccess => t('جدولة وقت', 'Schedule');
+  String get manualBlock => t('حظر MAC يدوي', 'Block MAC');
+  String get noDevicesFound => t('لا توجد أجهزة مطابقة', 'No matching devices found');
+  String get deviceBlockedMsg => t('تم حظر الجهاز بنجاح', 'Device blocked successfully');
+  String get deviceUnblockedMsg => t('تم فك الحظر عن الجهاز', 'Device unblocked successfully');
+  String get scheduleTitle => t('جدولة ساعات السماح بالإنترنت', 'Allowed Internet Schedule');
+  String get scheduleDesc => t(
+      'اختر الفترة اليومية التي يُسمح فيها لهذا الجهاز بالإنترنت (وخارجها يكون محظوراً):',
+      'Pick the daily hours this device is allowed online (blocked outside these hours):');
+  String get fromTime => t('من الساعة', 'From');
+  String get toTime => t('إلى الساعة', 'To');
+  String get block247 => t('حظر دائم 24 ساعة', 'Block 24/7');
+  String get applySchedule => t('تطبيق الجدول', 'Apply Schedule');
+  String get enterMacLabel => t('عنوان الـ MAC (مثال: AA:BB:CC:11:22:33)', 'MAC Address (e.g. AA:BB:CC:11:22:33)');
+  String get allowedWindow => t('مسموح', 'Allowed');
+
+  // Wi-Fi & Speed Limiter
+  String get wifiMasterTitle => t('تشغيل شبكة الواي فاي', 'Wi-Fi Radio Power');
+  String get wifiMasterSub => t('تشغيل أو إيقاف إشارة الواي فاي 2.4GHz بالكامل', 'Turn 2.4GHz wireless signal on or off');
+  String get ssidSettings => t('إعدادات اسم وباسورد الشبكة', 'Network Name & Password');
+  String get ssidName => t('اسم الشبكة (SSID)', 'Network Name (SSID)');
+  String get wifiPass => t('كلمة مرور الواي فاي', 'Wi-Fi Password');
+  String get wifiPassMaskedHint => t('اتركه فارغاً للإبقاء على الباسورد الحالي', 'Leave empty to keep current password');
+  String get hideSsid => t('إخفاء اسم الشبكة (Hidden SSID)', 'Hide Network Name (Hidden SSID)');
+  String get apIsolation => t('عزل الأجهزة عن بعضها (AP Isolation)', 'Client Isolation (AP Isolation)');
+  String get securityMode => t('نوع التشفير والحماية', 'Security Mode');
+  String get saveWifiBtn => t('حفظ إعدادات الشبكة', 'Save Wi-Fi Settings');
+  String get wifiSavedMsg => t('تم حفظ إعدادات الواي فاي بنجاح', 'Wi-Fi settings saved successfully');
+  String get copyPassword => t('نسخ الباسورد', 'Copy Password');
+  String get copiedMsg => t('تم النسخ إلى الحافظة', 'Copied to clipboard');
+  String get speedLimiterTitle => t('تحديد سرعة الواي فاي (توفير الباقة)', 'Wi-Fi Speed Limiter (Data Saver)');
+  String get speedLimiterSub => t(
+      'يضبط أقصى سرعة بث للواي فاي لتقليل استهلاك الباقة الشهرية على راوتر DG8045',
+      'Caps Wi-Fi transmission rate to save monthly quota on Huawei DG8045');
+  String get radioAdvancedTitle => t('قوة الإشارة والقناة (Radio & Channel)', 'Signal Power & Channel');
+  String get txPower => t('قوة إشارة الواي فاي', 'Transmit Power');
+  String get channelLabel => t('القناة (Channel)', 'Wi-Fi Channel');
+  String get channelAuto => t('تلقائي (Auto)', 'Auto');
+  String get channelWidth => t('عرض القناة', 'Channel Width');
+  String get applySpeedRadioBtn => t('تطبيق السرعة وإعدادات الإشارة', 'Apply Speed & Radio Settings');
+  String get speedAppliedMsg => t(
+      'تم تطبيق السرعة الجديدة! قد يفصل الواي فاي لثوانٍ ويعيد الاتصال تلقائياً.',
+      'Speed & radio settings applied! Wi-Fi may reconnect briefly.');
+  String get customRateLabel => t('اختيار سرعة دقيقة (PHY Rate)', 'Exact Rate (PHY Mbps)');
+
+  // Network & DNS
+  String get dnsTitle => t('تغيير الـ DNS (حماية / منع إعلانات / ألعاب)', 'DNS Profiles (Safety / AdBlock / Gaming)');
+  String get dnsSub => t('اختر بروفايل DNS جاهز أو أدخل عناوين مخصصة للراوتر', 'Pick a 1-tap DNS profile or enter custom servers');
+  String get primaryDns => t('DNS أساسي', 'Primary DNS');
+  String get secondaryDns => t('DNS بديل', 'Secondary DNS');
+  String get applyDnsBtn => t('تطبيق إعدادات الـ DNS', 'Apply DNS Settings');
+  String get dnsSavedMsg => t('تم تحديث إعدادات الـ DNS بنجاح', 'DNS settings updated successfully');
+  String get wanSectionTitle => t('اتصال الإنترنت (WAN / PPPoE)', 'Internet Connection (WAN / PPPoE)');
+  String get reconnectPppBtn => t('تجديد الـ IP وإعادة اتصال الإنترنت', 'Renew Public IP (PPPoE Reconnect)');
+  String get reconnectSuccess => t('تم إرسال أمر تجديد الـ IP بنجاح', 'PPPoE reconnect triggered successfully');
+  String get dhcpInfoTitle => t('توزيع العناوين الداخلية (DHCP)', 'Local Network & DHCP');
+  String get ipPool => t('نطاق العناوين', 'DHCP IP Range');
+
+  // Tools
+  String get appearanceLang => t('اللغة والمظهر', 'Language & Appearance');
+  String get languageLabel => t('اللغة', 'Language');
+  String get darkThemeLabel => t('الوضع الليلي Vivid', 'Vivid Dark Mode');
+  String get routerActions => t('صيانة الراوتر والأمان', 'Router Maintenance & Security');
+  String get changeAdminPass => t('تغيير باسورد صفحة الراوتر', 'Change Router Admin Password');
+  String get oldPass => t('كلمة المرور الحالية', 'Current Password');
+  String get newPass => t('كلمة المرور الجديدة', 'New Password');
+  String get confirmPass => t('تأكيد كلمة المرور الجديدة', 'Confirm New Password');
+  String get passMismatch => t('كلمتا المرور غير متطابقتين', 'Passwords do not match');
+  String get passChangedMsg => t('تم تغيير كلمة مرور الراوتر بنجاح', 'Admin password updated successfully');
+  String get rebootConfirmTitle => t('إعادة تشغيل الراوتر؟', 'Reboot Router?');
+  String get rebootConfirmBody => t(
+      'سينقطع الإنترنت والواي فاي لمدة دقيقة إلى دقيقتين حتى يعيد الراوتر التشغيل.',
+      'Internet and Wi-Fi will disconnect for 1–2 minutes while the router restarts.');
+  String get rebootSentMsg => t('جاري إعادة تشغيل الراوتر...', 'Router is rebooting...');
+  String get apiLogsTitle => t('سجل الاتصال والتشخيص (API Logs)', 'Connection & API Diagnostics');
+  String get clearLogs => t('مسح السجل', 'Clear');
+  String get logoutBtn => t('تسجيل الخروج', 'Disconnect / Logout');
+  String get cancel => t('إلغاء', 'Cancel');
+  String get confirm => t('تأكيد', 'Confirm');
+  String get save => t('حفظ', 'Save');
+  String get refresh => t('تحديث', 'Refresh');
+
+  String formatUptime(int seconds) {
+    if (seconds <= 0) return '-';
+    final d = seconds ~/ 86400;
+    final h = (seconds % 86400) ~/ 3600;
+    final m = (seconds % 3600) ~/ 60;
+    if (isAr) {
+      final parts = <String>[];
+      if (d > 0) parts.add('$d يوم');
+      if (h > 0) parts.add('$h س');
+      parts.add('$m د');
+      return parts.join(' و ');
+    }
+    final parts = <String>[];
+    if (d > 0) parts.add('${d}d');
+    if (h > 0) parts.add('${h}h');
+    parts.add('${m}m');
+    return parts.join(' ');
+  }
+}

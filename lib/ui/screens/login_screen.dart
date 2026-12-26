@@ -658,7 +658,7 @@ class _RouterCatalogPickerSheetState extends State<_RouterCatalogPickerSheet> {
   @override
   Widget build(BuildContext context) {
     final s = widget.controller.strings;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final scheme = Theme.of(context).colorScheme;
     final items = RouterCatalog.filter(
       brand: _selectedBrand,
       query: _searchCtrl.text,
@@ -667,9 +667,9 @@ class _RouterCatalogPickerSheetState extends State<_RouterCatalogPickerSheet> {
     return Container(
       height: MediaQuery.of(context).size.height * 0.84,
       decoration: BoxDecoration(
-        color: isDark ? VividPalette.darkCard : Colors.white,
+        color: scheme.surfaceContainerHigh,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-        border: Border.all(color: VividPalette.violet.withValues(alpha: 0.35)),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
       ),
       padding: EdgeInsets.fromLTRB(
         16,

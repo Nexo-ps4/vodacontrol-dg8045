@@ -60,8 +60,8 @@ class _VodaControlAppState extends State<VodaControlApp> {
           ],
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
           localeResolutionCallback: (locale, supported) => _controller.locale,
-          theme: VividPalette.lightTheme(),
-          darkTheme: VividPalette.darkTheme(),
+          theme: VividPalette.lightTheme(seedColor: _controller.activeSeedColor),
+          darkTheme: VividPalette.darkTheme(seedColor: _controller.activeSeedColor),
           themeMode: _controller.themeMode,
           builder: (context, child) => Directionality(
             textDirection:

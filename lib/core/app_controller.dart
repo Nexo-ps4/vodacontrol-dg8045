@@ -11,9 +11,10 @@ import '../services/auto_router_client.dart';
 import '../services/demo_router_client.dart';
 import '../services/router_client.dart';
 import 'l10n.dart';
+import 'theme.dart';
 
 /// Central application state controller managing router connection,
-/// snapshot updates, language (AR/EN), theme (Vivid Dark/Light),
+/// snapshot updates, language (AR/EN), theme (Material You Dynamic Dark/Light),
 /// persisted Known Devices registry + first-seen timestamps, live traffic deltas,
 /// and the New Device Intruder Alarm.
 class AppController extends ChangeNotifier {
@@ -22,6 +23,7 @@ class AppController extends ChangeNotifier {
 
   static const _kLang = 'pref_lang_ar';
   static const _kDark = 'pref_dark_mode';
+  static const _kThemeSeed = 'pref_material_you_seed_v1';
   static const _kHost = 'pref_router_host';
   static const _kUser = 'pref_router_user';
   static const _kPass = 'pref_router_pass';
@@ -33,6 +35,8 @@ class AppController extends ChangeNotifier {
 
   bool _isArabic = true;
   bool _isDarkMode = true;
+  String _themeSeedId = VividPalette.seedDynamicId;
+  Color? _systemWallpaperSeed;
   bool _rememberCreds = true;
   bool _alarmEnabled = true;
 
@@ -61,6 +65,12 @@ class AppController extends ChangeNotifier {
 
   bool get isArabic => _isArabic;
   bool get isDarkMode => _isDarkMode;
+  String get themeSeedId => _themeSeedId;
+  Color? get systemWallpaperSeed => _systemWallpaperSeed;
+  Color get activeSeedColor => VividPalette.seedColorForId(
+        _themeSeedId,
+        systemWallpaperSeed: _systemWallpaperSeed,
+      );
   bool get rememberCreds => _rememberCreds;
   bool get alarmEnabled => _alarmEnabled;
   bool get liveMonitorEnabled => _liveMonitorEnabled;
@@ -105,6 +115,7 @@ class AppController extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       _isArabic = prefs.getBool(_kLang) ?? true;
       _isDarkMode = prefs.getBool(_kDark) ?? true;
+      _themeSeedId = prefs.getString(_kThemeSeed) ?? VividPalette.seedDynamicId;
       _rememberCreds = prefs.getBool(_kRemember) ?? true;
       _alarmEnabled = prefs.getBool(_kAlarmEnabled) ?? true;
       _savedHost = prefs.getString(_kHost) ?? '192.168.1.1';
@@ -117,7 +128,28 @@ class AppController extends ChangeNotifier {
       );
       _savedModelId = prefs.getString(_kModelId) ?? RouterCatalog.autoId;
       _loadKnownDevicesFromPrefs(prefs);
+      await _loadSystemMaterialYouColor();
       notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _loadSystemMaterialYouColor() async {
+    try {
+      final res = await _nativeChannel
+          .invokeMethod<Map<Object?, Object?>>('getMaterialYouPalette');
+      if (res != null && res['supported'] == true && res['accent1'] is int) {
+        _systemWallpaperSeed = Color(res['accent1'] as int);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setThemeSeedId(String id) async {
+    if (_themeSeedId == id) return;
+    _themeSeedId = id;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kThemeSeed, id);
     } catch (_) {}
   }
 

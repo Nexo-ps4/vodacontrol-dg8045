@@ -169,6 +169,28 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "getMaterialYouPalette" -> {
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                            try {
+                                val a1 = resources.getColor(android.R.color.system_accent1_500, theme)
+                                val a2 = resources.getColor(android.R.color.system_accent2_500, theme)
+                                val a3 = resources.getColor(android.R.color.system_accent3_500, theme)
+                                result.success(
+                                    mapOf(
+                                        "supported" to true,
+                                        "accent1" to a1,
+                                        "accent2" to a2,
+                                        "accent3" to a3,
+                                    ),
+                                )
+                            } catch (_: Throwable) {
+                                result.success(mapOf("supported" to false))
+                            }
+                        } else {
+                            result.success(mapOf("supported" to false))
+                        }
+                    }
+
                     else -> result.notImplemented()
                 }
             }

@@ -169,13 +169,69 @@ class _ToolsTabState extends State<ToolsTab> {
                   c.isDarkMode
                       ? Icons.dark_mode_rounded
                       : Icons.light_mode_rounded,
-                  color: VividPalette.amber,
+                  color: Theme.of(context).colorScheme.primary,
                 ),
                 title: Text(s.darkThemeLabel,
                     style: const TextStyle(fontWeight: FontWeight.w700)),
                 value: c.isDarkMode,
-                activeTrackColor: VividPalette.crimson,
                 onChanged: (_) => c.toggleTheme(),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.palette_rounded,
+                            size: 18,
+                            color: Theme.of(context).colorScheme.primary),
+                        const SizedBox(width: 8),
+                        Text(
+                          s.materialYouPaletteLabel,
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w800, fontSize: 13),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: VividPalette.seedOptions.map((opt) {
+                        final selected = c.themeSeedId == opt.id;
+                        final swatch = opt.isDynamicWallpaper
+                            ? (c.systemWallpaperSeed ?? opt.previewColor)
+                            : opt.previewColor;
+                        return ChoiceChip(
+                          avatar: Container(
+                            width: 18,
+                            height: 18,
+                            decoration: BoxDecoration(
+                              color: swatch,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.7),
+                                width: 1.5,
+                              ),
+                            ),
+                            child: opt.isDynamicWallpaper
+                                ? const Icon(Icons.auto_awesome_rounded,
+                                    size: 11, color: Colors.white)
+                                : null,
+                          ),
+                          label: Text(
+                            s.isAr ? opt.labelAr : opt.labelEn,
+                            style: const TextStyle(
+                                fontSize: 12, fontWeight: FontWeight.w700),
+                          ),
+                          selected: selected,
+                          onSelected: (_) => c.setThemeSeedId(opt.id),
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                ),
               ),
               const Divider(height: 1),
               SwitchListTile.adaptive(

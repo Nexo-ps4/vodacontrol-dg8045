@@ -8,6 +8,22 @@ All notable changes and official releases for **Router Wizard** (formerly VodaCo
 
 ---
 
+## [v3.1.0] — 2026-12-26 — Material You Design
+
+### العربية
+- **تحويل تصميم التطبيق بالكامل إلى Material You (Material 3 Dynamic Color):**
+  - استخراج **ألوان خلفية الموبايل تلقائياً** على أندرويد 12 فأحدث (`Monet Dynamic Color`) عبر جسر Kotlin أصلي بدون أي تبعيات خارجية.
+  - إضافة **لوحة اختيار ألوان Material You** في تبويب الأدوات: *ألوان الخلفية (تلقائي)*، *بنفسجي بيكسل*، *أحمر قرمزي*، *أخضر نعناعي*، *أزرق محيطي*، *كهرماني دافئ* — مع حفظ الاختيار وتحديث جميع الأسطح والبطاقات والأزرار والبطاقات الرئيسية فوراً.
+  - تحديث جميع البطاقات (`26–28px`) وحقول الإدخال والقوائم المنبثقة وشريط التنقل السفلي (`Stadium Indicator`) ومفاتيح التبديل لتستخدم تدرجات الأسطح التونالية (`surfaceContainerLowest` / `Low` / `High` / `Highest`) في الوضع الليلي والنهاري مع الحفاظ على خط **Nizar_Cocon_Kurdish**.
+
+### English
+- **Full Material You (Material 3 Dynamic Color) Redesign:**
+  - Native Android 12+ (API 31+) **Wallpaper Dynamic Color (Monet)** extraction via Kotlin `MainActivity` bridge with zero extra plugin bloat.
+  - Interactive **Material You Color Palette** picker in Tools (*Wallpaper Dynamic*, *Pixel Indigo*, *Vivid Crimson*, *Mint Emerald*, *Ocean Sky*, *Sunset Gold*) with instant live theme updates and persistence.
+  - Upgraded cards (`26–28px` corners), inputs, dialogs, bottom sheets, stadium-indicator `NavigationBar`, switches, and dynamic hero gradients to authentic Material 3 tonal surface container hierarchy in both Dark and Light modes while preserving the bundled **Nizar_Cocon_Kurdish** typography.
+
+---
+
 ## [v3.0.0] — 2026-12-26 — Router Wizard Edition
 
 ### العربية

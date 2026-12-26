@@ -308,9 +308,10 @@ class AppStrings {
       : const ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
   // Tools
-  String get appearanceLang => t('اللغة والمظهر', 'Language & Appearance');
+  String get appearanceLang => t('اللغة والمظهر (Material You)', 'Language & Material You');
   String get languageLabel => t('اللغة', 'Language');
-  String get darkThemeLabel => t('الوضع الليلي Vivid', 'Vivid Dark Mode');
+  String get darkThemeLabel => t('الوضع الليلي Material You', 'Material You Dark Mode');
+  String get materialYouPaletteLabel => t('لوحة ألوان Material You', 'Material You Color Palette');
   String get routerActions => t('صيانة الراوتر والأمان', 'Router Maintenance & Security');
   String get changeAdminPass => t('تغيير باسورد صفحة الراوتر', 'Change Router Admin Password');
   String get oldPass => t('كلمة المرور الحالية', 'Current Password');

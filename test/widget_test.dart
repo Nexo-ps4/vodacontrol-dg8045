@@ -105,12 +105,18 @@ void main() {
 
     await tester.tap(navTab('Tools'));
     await tester.pumpAndSettle();
-    expect(find.text('Language & Appearance'), findsOneWidget);
+    expect(find.text('Language & Material You'), findsOneWidget);
+    expect(find.text('Material You Color Palette'), findsOneWidget);
+
+    // Switch Material You palette to Mint Emerald
+    await tester.tap(find.text('Mint Emerald'));
+    await tester.pumpAndSettle();
+    expect(controller.themeSeedId, 'emerald');
 
     // Switch back to Arabic from Tools
     await tester.tap(find.text('العربية'));
     await tester.pumpAndSettle();
-    expect(find.text('اللغة والمظهر'), findsOneWidget);
+    expect(find.text('اللغة والمظهر (Material You)'), findsOneWidget);
 
     // Toggle light/dark theme
     await controller.toggleTheme();

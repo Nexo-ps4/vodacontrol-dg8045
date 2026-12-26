@@ -39,7 +39,7 @@ void showVividSnack(
   );
 }
 
-/// Vivid gradient container card with soft glow.
+/// Material You expressive gradient container card.
 class VividGradientCard extends StatelessWidget {
   final Gradient gradient;
   final Widget child;
@@ -51,23 +51,27 @@ class VividGradientCard extends StatelessWidget {
     required this.gradient,
     required this.child,
     this.padding = const EdgeInsets.all(20),
-    this.borderRadius = 24,
+    this.borderRadius = 28,
   });
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final effectiveGradient = identical(gradient, VividPalette.heroGradient)
+        ? VividPalette.dynamicHeroGradient(scheme)
+        : gradient;
+    final shadowBase = effectiveGradient is LinearGradient
+        ? effectiveGradient.colors.first
+        : scheme.primary;
     return Container(
       decoration: BoxDecoration(
-        gradient: gradient,
+        gradient: effectiveGradient,
         borderRadius: BorderRadius.circular(borderRadius),
         boxShadow: [
           BoxShadow(
-            color: (gradient is LinearGradient
-                    ? (gradient as LinearGradient).colors.first
-                    : VividPalette.crimson)
-                .withValues(alpha: 0.30),
-            blurRadius: 22,
-            offset: const Offset(0, 10),
+            color: shadowBase.withValues(alpha: 0.24),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
           ),
         ],
       ),

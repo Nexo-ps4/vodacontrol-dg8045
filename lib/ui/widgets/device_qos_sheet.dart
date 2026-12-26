@@ -85,14 +85,14 @@ class _DeviceQosSheetBodyState extends State<_DeviceQosSheetBody> {
   Widget build(BuildContext context) {
     final s = widget.controller.strings;
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final scheme = theme.colorScheme;
 
     return Container(
       decoration: BoxDecoration(
-        color: isDark ? VividPalette.darkCard : Colors.white,
+        color: scheme.surfaceContainerHigh,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         border: Border.all(
-          color: VividPalette.violet.withValues(alpha: 0.35),
+          color: scheme.outlineVariant.withValues(alpha: 0.6),
         ),
       ),
       padding: EdgeInsets.fromLTRB(

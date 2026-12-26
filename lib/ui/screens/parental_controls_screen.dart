@@ -783,7 +783,7 @@ class _ParentalRuleEditorSheetState extends State<_ParentalRuleEditorSheet> {
   @override
   Widget build(BuildContext context) {
     final s = widget.controller.strings;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final scheme = Theme.of(context).colorScheme;
     final dayLabels = s.shortWeekDays;
     final matchedMac = widget.devices.any(
             (d) => d.mac.toUpperCase() == _macCtrl.text.trim().toUpperCase())
@@ -798,9 +798,9 @@ class _ParentalRuleEditorSheetState extends State<_ParentalRuleEditorSheet> {
 
     return Container(
       decoration: BoxDecoration(
-        color: isDark ? VividPalette.darkCard : Colors.white,
+        color: scheme.surfaceContainerHigh,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-        border: Border.all(color: VividPalette.crimson.withValues(alpha: 0.35)),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
       ),
       padding: EdgeInsets.fromLTRB(
         20,

@@ -1,12 +1,12 @@
-# Router Wizard — Smart Multi-Router Controller (62+ Models)
+# Router Wizard — Material You Multi-Router Controller (62+ Models)
 
-تطبيق أندرويد عصري بألوان **Vivid** وخط **Nizar_Cocon_Kurdish** ودعم كامل للغتين **العربية (RTL)** و**الإنجليزية (LTR)** للتحكم الشامل في **62 موديل راوتر** من **12 شركة** (ZTE · Huawei · Zyxel · TP-Link · D-Link · Nokia · FiberHome · Tianyi · Greenpacket · Thomson · Technicolor · BeWan).
+تطبيق أندرويد بتصميم **Material You (Material 3 Dynamic Color)** يتكيف تلقائياً مع ألوان خلفية الموبايل (أندرويد 12+) مع خط **Nizar_Cocon_Kurdish** ودعم كامل للغتين **العربية (RTL)** و**الإنجليزية (LTR)** للتحكم الشامل في **62 موديل راوتر** من **12 شركة** (ZTE · Huawei · Zyxel · TP-Link · D-Link · Nokia · FiberHome · Tianyi · Greenpacket · Thomson · Technicolor · BeWan).
 
-Modern Vivid Bilingual (**Arabic / English**) Android router controller supporting **62 router models** across **12 brands** with Auto-Detection, QoS & Speed Control, Parental Controls, Data Usage Monitor, Intruder Alarm, and Built-in Web Admin Panel.
+Modern **Material You (Material 3 Dynamic Color)** bilingual (**Arabic / English**) Android router controller supporting **62 router models** across **12 brands** with Android 12+ Wallpaper Dynamic Colors, QoS & Speed Control, Parental Controls, Data Usage Monitor, Intruder Alarm, and Built-in Web Admin Panel.
 
 ---
 
-## التحميل المباشر للأندرويد / Direct APK Download (v3.0.0)
+## التحميل المباشر للأندرويد / Direct APK Download (v3.1.0)
 - **أغلب الهواتف الحديثة (`arm64-v8a` — موصى به):** [RouterWizard-arm64.apk](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/RouterWizard-arm64.apk)
 - **الهواتف الأقدم (`armeabi-v7a`):** [RouterWizard-arm32.apk](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/RouterWizard-arm32.apk)
 - **سجل التحديثات الكامل (عربي + إنجليزي):** [CHANGELOG.md](./CHANGELOG.md) · [All Releases](https://github.com/Nexo-ps4/vodacontrol-dg8045/releases)

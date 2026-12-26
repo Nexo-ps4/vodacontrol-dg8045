@@ -609,50 +609,80 @@ class MainActivity : FlutterActivity() {
                     ? (errEl.innerText || errEl.textContent || '').trim()
                     : '';
 
-                  var zteLoggedIn = !!(
-                    document.getElementById('mmHome')
-                    || document.getElementById('mmInternet')
-                    || document.getElementById('mmLocalnet')
-                    || document.getElementById('mmManager')
-                    || document.getElementById('LogOffLnk')
-                    || document.getElementById('logout')
-                    || document.getElementById('top_main_menu')
-                    || document.getElementById('template_page')
-                    || document.getElementById('mn_home')
-                    || document.getElementById('mn_internet')
-                    || document.getElementById('mn_localnet')
+                  function isVis(el) {
+                    if (!el) return false;
+                    try {
+                      var st = window.getComputedStyle(el);
+                      if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
+                    } catch(_) {}
+                    return !!(el.offsetParent !== null || el.offsetWidth > 0 || el.offsetHeight > 0);
+                  }
+
+                  var passVisible = isVis(passEl);
+
+                  var zteLoggedIn = !passVisible && !!(
+                    isVis(document.getElementById('mmHome'))
+                    || isVis(document.getElementById('mmInternet'))
+                    || isVis(document.getElementById('mmLocalnet'))
+                    || isVis(document.getElementById('mmManager'))
+                    || isVis(document.getElementById('LogOffLnk'))
+                    || isVis(document.getElementById('logout'))
+                    || isVis(document.getElementById('top_main_menu'))
+                    || isVis(document.getElementById('mn_home'))
+                    || isVis(document.getElementById('mn_internet'))
+                    || isVis(document.getElementById('mn_localnet'))
                     || document.getElementById('mainFrame')
                     || document.getElementById('topFrame')
-                    || document.getElementById('menu_div')
+                    || isVis(document.getElementById('menu_div'))
                     || document.querySelector('frameset')
                   );
 
-                  var huaweiLoggedIn = !!(
+                  var huaweiLoggedIn = !passVisible && !!(
                     document.getElementById('wizard_wifi_title')
                     || location.href.indexOf('home.html') !== -1
                     || location.href.indexOf('advance.html') !== -1
                     || location.href.indexOf('content.html') !== -1
-                    || document.querySelector('[id*="logout" i], .logout, #home_main, #main_page')
+                    || isVis(document.querySelector('[id*="logout" i], .logout, #home_main, #main_page'))
                   );
 
                   var tkNow = readTokens();
                   var hasSessionEvidence = !!(
-                    (document.cookie && (document.cookie.indexOf('SID=') !== -1 || document.cookie.indexOf('SessionID') !== -1))
+                    (document.cookie && (
+                      document.cookie.indexOf('SID=') !== -1
+                      || document.cookie.indexOf('SID_HTTPS_=') !== -1
+                      || document.cookie.indexOf('SessionID') !== -1
+                    ))
                     || tkNow.st
                     || tkNow.stmp
                     || tkNow.t
                   );
 
-                  var loggedInDom = zteLoggedIn || (!loginWin && !passEl && (
+                  var loggedInDom = zteLoggedIn || (!passVisible && !isVis(loginWin) && (
                     huaweiLoggedIn || (submitted && (ticks - submitTick) > 6 && hasSessionEvidence)
                   ));
 
                   if (loggedInDom) {
-                    send('ok', 'Logged in via router WebView');
+                    var menuNames = [];
+                    try {
+                      if (typeof menuTreeObj !== 'undefined' && menuTreeObj) {
+                        var walk = function(o, depth) {
+                          if (!o || typeof o !== 'object' || depth > 4 || menuNames.length > 40) return;
+                          for (var k in o) {
+                            if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
+                            if (/^[a-zA-Z][a-zA-Z0-9_]{3,32}$/.test(k) && menuNames.indexOf(k) === -1) {
+                              menuNames.push(k);
+                            }
+                            if (typeof o[k] === 'object') walk(o[k], depth + 1);
+                          }
+                        };
+                        walk(menuTreeObj, 0);
+                      }
+                    } catch(_) {}
+                    send('ok', 'Logged in via router WebView', 'sub=' + submitted + ' | menus=' + menuNames.slice(0, 20).join(','));
                     return;
                   }
 
-                  if (forceBtn && forceBtn.offsetParent !== null) {
+                  if (forceBtn && isVis(forceBtn)) {
                     forceBtn.click();
                     return;
                   }
@@ -673,7 +703,7 @@ class MainActivity : FlutterActivity() {
                     }
                   }
 
-                  if (!submitted && userEl && passEl && btnEl) {
+                  if (!submitted && userEl && passEl && btnEl && passVisible) {
                     setVal(userEl, username);
                     setVal(passEl, password);
                     submitted = true;

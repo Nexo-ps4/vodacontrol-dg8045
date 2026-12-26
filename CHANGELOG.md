@@ -8,6 +8,22 @@ All notable changes and official releases for **Router Wizard** (formerly VodaCo
 
 ---
 
+## [v3.2.7] — 2026-12-26 — ZTE H188A WebView Login Fix & Live `menuTreeObj` Discovery
+
+### العربية
+- **إصلاح جذري لمشكلة الجلسة الفارغة (`0` أجهزة / `ZTE Home Gateway`) على راوتر ZTE H188A (`V2.1.1P9N3_VDF`):**
+  - **إصلاح تسجيل الدخول عبر WebView المدمج:** كان WebView يكتشف `#template_page` أو `#LogOffLnk` المخفيين قبل كتابة كلمة المرور والضغط على زر الدخول ويعيد كوكي ما قبل الدخول! الآن يتحقق WebView من اختفاء حقل كلمة المرور (`!passVisible`) وظهور القائمة الرئيسية فعلياً (`isVis`) مع دعم كوكي `SID_HTTPS_`.
+  - **إعادة أولوية التحول التلقائي إلى WebView:** عند فشل التحقق الحي من جلسة الـ HTTP المباشر (`_verifySessionLive`), يتحول التطبيق فوراً إلى تسجيل الدخول عبر WebView الحقيقي (مع مسح `_missingViews`) لاستخراج كوكي جلسة مصادق عليه 100%.
+  - **قراءة `menuTreeObj` الحية من WebView وتنظيف أسماء القوائم:** استخراج مفاتيح `menuTreeObj` الفعلية مباشرة من JavaScript بعد دخول WebView ومنع فحص أسماء متغيرات JS الخاطئة (`WlanDeviceNum`، `wLanguage`، `AccessDeviceList`).
+
+### English
+- **Root-Cause Fix for Empty Session (`0` devices / `ZTE Home Gateway`) on ZTE H188A (`V2.1.1P9N3_VDF`):**
+  - **Fixed Premature WebView Login Detection:** `MainActivity.kt` previously matched hidden pre-login `#template_page` / `#LogOffLnk` elements before typing credentials and clicking login. It now requires the password input to be hidden/absent (`!passVisible`) and menu elements visibly rendered (`isVis`), and detects `SID_HTTPS_`.
+  - **Restored WebView Fallback Priority:** When native HTTP liveness check fails on ZTE V9+, the client now always runs the WebView fallback before falling back to `needRefresh`.
+  - **Live `menuTreeObj` Extraction & Cleaner View Regex:** Captures live `menuTreeObj` keys from the authenticated WebView runtime and stops `extractMenuViewIds` from probing non-menu JS identifiers (`WlanDeviceNum`, `wLanguage`, `AccessDeviceList`).
+
+---
+
 ## [v3.2.6] — 2026-12-26 — ZTE Login Fix (`SID_HTTPS_` Shell Acceptance) & Direct Homepage Lua Fallbacks
 
 ### العربية

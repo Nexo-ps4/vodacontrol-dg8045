@@ -315,25 +315,13 @@ class ZteH1601pClient implements RouterClient {
     for (final m in re1.allMatches(html)) {
       found.add(m.group(1)!.trim());
     }
-    // Pattern 2: menuTreeObj keys like "wlanBasic":{ or wlanConfig:{ or id:"lanMgrIpv4"
+    // Pattern 2: real camelCase ZTE menuTreeObj keys (must start lowercase to skip JS classes/constants)
     final re2 = RegExp(
-      r'''["']?((?:wlan|wifi|ssid|localNet|lanMgr|lanIpv|dhcp|dns|access|home|status|dslWan|ethWan|ethSfp|parent|qos|reboot|restart|devMgr|sysMgr|account|userMgr)[A-Za-z0-9_]*)["']?\s*[:,\}]''',
-      caseSensitive: false,
+      r'''["']((?:wlan|localNet|lanMgr|lanIpv|dhcp|statusMgr|dslWan|ethWan|ethSfp|parentCtrl|urlFilter|qos|reboot|devMgr|sysMgr|accountMgr|homePage)[A-Za-z0-9_]*)["']\s*:\s*\{''',
     );
     for (final m in re2.allMatches(html)) {
       final id = m.group(1)!.trim();
-      if (id.length >= 4 && id.length <= 36 && !id.endsWith('.lua')) {
-        found.add(id);
-      }
-    }
-    // Pattern 3: HTML menu node ids / page attributes (e.g. id="wlanConfig", page:"rebootAndReset")
-    final re3 = RegExp(
-      r'''(?:id|page|menuId)\s*[:=]\s*["']((?:wlan|wifi|ssid|localNet|lanMgr|dhcp|status|reboot|restart|devMgr|account|parent|qos|dslWan|ethWan)[A-Za-z0-9_]*)["']''',
-      caseSensitive: false,
-    );
-    for (final m in re3.allMatches(html)) {
-      final id = m.group(1)!.trim();
-      if (id.length >= 4 && id.length <= 36 && !id.endsWith('.lua')) {
+      if (id.length >= 5 && id.length <= 32 && !id.endsWith('.lua')) {
         found.add(id);
       }
     }
@@ -1026,6 +1014,7 @@ class ZteH1601pClient implements RouterClient {
         // Fetch authenticated shell `/` to capture fresh _sessionTOKEN, _sessionTmpToken,
         // menuTree, and directly advertised homepage `.lua` tags.
         var shellHasLoginForm = false;
+        var scriptSrcs = '';
         try {
           final authShell = await _rawRequest('GET', '/', isAjax: false);
           _inspectShellHtml(authShell.body);
@@ -1033,38 +1022,46 @@ class ZteH1601pClient implements RouterClient {
           for (final tag in extractAdvertisedLuaTags(authShell.body)) {
             if (!_shellLuaTags.contains(tag)) _shellLuaTags.add(tag);
           }
+          scriptSrcs = RegExp(
+            r'''src=["']([^"']+\.js[^"']*)["']''',
+            caseSensitive: false,
+          )
+              .allMatches(authShell.body)
+              .map((m) => m.group(1)!)
+              .take(6)
+              .join(',');
         } catch (_) {}
 
-        final hasSidCookie = _cookies.keys
-            .any((k) => k.toUpperCase().startsWith('SID'));
+        final sidKey = _cookies.keys
+            .where((k) => k.toUpperCase().startsWith('SID'))
+            .firstOrNull;
+        final sidLen = sidKey != null ? (_cookies[sidKey]?.length ?? 0) : 0;
 
         _recordLog(
           'DISCOVER',
           'shell',
           200,
-          'cookies=${_cookies.keys.join(",")} '
-          'shellLua=${_shellLuaTags.take(10).join(",")} '
-          'views=${_discoveredMenuViews.take(10).join(",")} '
+          'cookies=${_cookies.keys.join(",")} sidLen=$sidLen '
+          'shellLua=${_shellLuaTags.take(8).join(",")} '
+          'views=${_discoveredMenuViews.take(8).join(",")} '
+          'scripts=$scriptSrcs '
           'enc=$_getEncode/$_setEncode/$_integCheck '
           'loginForm=$shellHasLoginForm',
         );
 
-        // Verify the session is genuinely active
+        // 1. Verify the native HTTP session is genuinely active
         final live = await _verifySessionLive();
         if (live) return;
 
-        // If ZTE explicitly confirmed login (`needRefresh`), issued a `SID*`
-        // cookie, and `GET /` returned the authenticated shell (`!loginForm`),
-        // proceed directly instead of falsely blocking login when a variant
-        // renames its statusMgr/wlanBasic menuView tags.
-        if (needRefresh && hasSidCookie && !shellHasLoginForm) return;
-
-        // If native SHA-256 cookie wasn't accepted by firmware, fall back to WebView once
+        // 2. If native SHA-256 session wasn't accepted by firmware, ALWAYS try WebView
+        // login fallback first (handles ISP-customized ZTE H188A / H1601P login JS).
         if (useNativeTransport) {
           final ok = await _tryWebViewFallback(creds);
           if (ok) return;
         }
 
+        // 3. Fall back gracefully if firmware confirmed needRefresh (so user can inspect
+        // dashboard/diagnostics instead of being locked out).
         if (needRefresh) return;
       }
 
@@ -1114,8 +1111,8 @@ class ZteH1601pClient implements RouterClient {
         'baseUrl': _baseUrl,
         'username': creds.username,
         'password': creds.password,
-        'timeoutMs': 14000,
-      }).timeout(const Duration(seconds: 16));
+        'timeoutMs': 16000,
+      }).timeout(const Duration(seconds: 18));
     } on TimeoutException {
       _recordLog('WEBVIEW', _baseUrl, 408, 'timeout: WebView login timed out');
       throw const RouterException(
@@ -1126,10 +1123,16 @@ class ZteH1601pClient implements RouterClient {
     }
     final status = (res?['status'] ?? 'error').toString();
     final msg = (res?['message'] ?? '').toString();
+    final debug = (res?['debug'] ?? '').toString();
     final cookie = (res?['cookie'] ?? '').toString();
     final st = (res?['sessionToken'] ?? '').toString();
     final stmp = (res?['sessionTmpToken'] ?? '').toString();
-    _recordLog('WEBVIEW', _baseUrl, status == 'ok' ? 200 : 401, '$status: $msg');
+    _recordLog(
+      'WEBVIEW',
+      _baseUrl,
+      status == 'ok' ? 200 : 401,
+      '$status: $msg${debug.isNotEmpty ? " [$debug]" : ""}',
+    );
 
     if (status == 'locked') {
       throw RouterException(
@@ -1178,7 +1181,18 @@ class ZteH1601pClient implements RouterClient {
     if (st.isNotEmpty) _sessionToken = unescapeJsHex(st);
     if (stmp.isNotEmpty) _sessionTmpToken = unescapeJsHex(stmp);
 
-    var shellHasLoginForm = true;
+    // Import any live ZTE menuTreeObj IDs discovered by WebView JS
+    final menuIdx = debug.indexOf('menus=');
+    if (menuIdx >= 0) {
+      final rawMenus = debug.substring(menuIdx + 6);
+      for (final m in rawMenus.split(',')) {
+        final clean = m.trim();
+        if (clean.length >= 4 && clean.length <= 32) {
+          _discoveredMenuViews.add(clean);
+        }
+      }
+    }
+
     try {
       final shell = await _rawRequest(
         'GET',
@@ -1187,16 +1201,20 @@ class ZteH1601pClient implements RouterClient {
         isAjax: false,
       );
       _inspectShellHtml(shell.body);
-      shellHasLoginForm = shell.body.contains('Frm_Username');
       for (final tag in extractAdvertisedLuaTags(shell.body)) {
         if (!_shellLuaTags.contains(tag)) _shellLuaTags.add(tag);
       }
     } catch (_) {}
 
     final live = await _verifySessionLive();
-    final hasSidCookie =
-        _cookies.keys.any((k) => k.toUpperCase().startsWith('SID'));
-    if (!live && !(hasSidCookie && !shellHasLoginForm)) {
+    _recordLog(
+      'DISCOVER',
+      'webview',
+      live ? 200 : 401,
+      'live=$live cookies=${_cookies.keys.join(",")} '
+      'views=${_discoveredMenuViews.take(12).join(",")}',
+    );
+    if (!live) {
       throw const RouterException(
         code: RouterErrorCode.expired,
         messageEn:

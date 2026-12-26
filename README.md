@@ -6,7 +6,7 @@ Modern **Material You (Material 3 Dynamic Color)** bilingual (**Arabic / English
 
 ---
 
-## التحميل المباشر للأندرويد / Direct APK Download (v3.2.6)
+## التحميل المباشر للأندرويد / Direct APK Download (v3.2.7)
 - **أغلب الهواتف الحديثة (`arm64-v8a` — موصى به):** [RouterWizard-arm64.apk](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/RouterWizard-arm64.apk)
 - **الهواتف الأقدم (`armeabi-v7a`):** [RouterWizard-arm32.apk](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/RouterWizard-arm32.apk)
 - **سجل التحديثات الكامل (عربي + إنجليزي):** [CHANGELOG.md](./CHANGELOG.md) · [All Releases](https://github.com/Nexo-ps4/vodacontrol-dg8045/releases)

@@ -1,0 +1,168 @@
+# سجل التحديثات / Changelog — VodaControl
+
+جميع التغييرات والتحديثات الرسمية لتطبيق **VodaControl** (للتحكم في راوترات فودافون مصر **ZTE ZXHN H1601P Wi-Fi 6** و **Huawei DG8045**).  
+All notable changes and official releases for **VodaControl** (Vodafone Egypt **ZTE ZXHN H1601P Wi-Fi 6** & **Huawei DG8045** router controller).
+
+> **روابط سريعة / Quick Links:**  
+> [صفحة الإصدارات / Releases](https://github.com/Nexo-ps4/vodacontrol-dg8045/releases) · [تحميل APK (arm64)](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/VodaControl-DG8045-arm64.apk) · [تحميل APK (arm32)](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/VodaControl-DG8045-arm32.apk)
+
+---
+
+## [v2.3.1] — 2026-12-26
+
+### العربية
+- **اكتشاف امتلاء جلسات ZTE مبكراً (`e_exceed_max_session`):** قراءة رسالة `System is busy` من `GET login_entry` قبل إرسال بيانات الدخول، لتجنب استهلاك محاولات دخول خاطئة والتسبب في قفل 120 ثانية، مع عرض توجيه عربي واضح بإغلاق المتصفح أو إعادة تشغيل الراوتر.
+- **منع التكبير التلقائي لكلمة المرور:** تعطيل `autocorrect` و `enableSuggestions` و `textCapitalization` في حقول اسم المستخدم وكلمة المرور لمنع كيبورد الأندرويد من تغيير حالة الحروف الحساسة (مثل تحويل `k` إلى `K`).
+
+### English
+- **Early ZTE Max-Session Detection (`e_exceed_max_session`):** Detects `System is busy, please reboot the device and re-login.` on `GET login_entry` before submitting credentials, preventing wasted login attempts and 120-second lockouts.
+- **Case-Sensitive Login Fields:** Disabled keyboard auto-capitalization, autocorrect, and suggestions on username and password inputs so Android keyboards never alter case-sensitive router passwords.
+
+---
+
+## [v2.3.0] — 2026-12-26
+
+### العربية
+- **إصلاح جذري لتسجيل الدخول واستقرار الجلسة على ZTE ZXHN H1601P:**
+  - إضافة كوكي `_TESTCOOKIESUPPORT=1` المطلوب من سوفت وير ZTE V9+ لمنع انتهاء الجلسة الفوري (`SessionTimeout`).
+  - فك ترميز JavaScript hex (`\xHH`) في `_sessionTOKEN` و `_sessionTmpToken`.
+  - التحقق من استجابة بيانات الراوتر الفعلية بعد الدخول وتشديد اكتشاف نجاح تسجيل الدخول في WebView.
+  - إعادة تسجيل دخول تلقائية عند انقطاع الجلسة، وإضافة بطاقة **نسخ سجل التشخيص** بضغطة واحدة في الرئيسية عند غياب البيانات.
+- **منظومة QoS وتحديد السرعة الكاملة (8 مميزات):**
+  - التحكم في جودة الخدمة **QoS** (تشغيل/إيقاف + عرض خوارزمية الجدولة `SP` / `WFQ` / `WRR`).
+  - **تحديد سرعة Download و Upload لكل جهاز** (بالميجابايت/ثانية) من نافذة «السرعة والأولوية» على كارت كل جهاز.
+  - **إعطاء أولوية لجهاز معين** (عالية High / عادية Normal / منخفضة Low) مع قائمة اختيار سريعة للجهاز صاحب الأولوية.
+  - **وضع الألعاب (Gaming Mode):** جدولة صارمة `SP` وأولوية قصوى (`DSCP EF 46` + `UDP` + `TCP ACK`) لتقليل التأخير والـ Ping.
+  - **وضع البث والفيديو (Streaming Mode):** جدولة `WFQ` وأولوية للبث (`DSCP AF41 34`) لمشاهدة فيديو مستقرة بدون تقطيع.
+  - **توزيع السرعة بين الأجهزة (Fair Share):** تقسيم سرعة الخط تلقائياً بالتساوي على كل الأجهزة المتصلة.
+  - **الوضع المتوازن (Balanced):** استعادة الإعدادات الافتراضية.
+  - **تحديد سرعة قصوى للشبكة بالكامل (Global Max Speed Cap):** شريط تحكم واختصارات سريعة لتحديد السقف الكلي للراوتر وتوفير الباقة.
+- **مراقبة استهلاك البيانات + إنذار الأجهزة الجديدة + تاريخ الإضافة:**
+  - بطاقة **الأكثر استهلاكاً للإنترنت** بترتيب تنازلي + شريط استهلاك لكل جهاز (`↓ / ↑`) + مراقبة حية كل 6 ثوانٍ بالسرعة اللحظية (`KB/s` / `Mbps`).
+  - **إنذار فوري عند دخول جهاز جديد على الشبكة:** صوت تنبيه واهتزاز + نافذة تحذير فورية (حظر فوري / وثوق) + شارة `جديد` حمراء وعداد على تبويب الأجهزة.
+  - حفظ وعرض **تاريخ وساعة الإضافة (أول ظهور)** لكل جهاز على الشبكة.
+
+### English
+- **ZTE ZXHN H1601P Login & Session Persistence Fix:**
+  - Enforced `_TESTCOOKIESUPPORT=1` cookie required by ZTE V9+ firmware to prevent immediate `SessionTimeout`.
+  - Added JavaScript `\xHH` hex escape decoding for `_sessionTOKEN` and `_sessionTmpToken`.
+  - Tightened Android WebView login verification, added concurrency-safe automatic re-authentication, and added a 1-tap **Copy Diagnostics** troubleshooting card on the Dashboard.
+- **Complete QoS & Speed Control Suite (8 Features):**
+  - Master **QoS Engine** toggle with live scheduler badge (`SP` / `WFQ` / `WRR`).
+  - **Per-device Download & Upload speed caps (Mbps)** and **Device Priority** (High / Normal / Low) via a dedicated bottom sheet on every device card.
+  - **Gaming Mode** (`SP` + DSCP EF 46 + UDP/TCP ACK for low latency), **Streaming Mode** (`WFQ` + DSCP AF41 34 for smooth video), **Fair Bandwidth Split** (auto-divides total bandwidth evenly across active devices), and **Balanced Mode**.
+  - **Priority Device selector** and **Global Network Maximum Speed Cap** slider & presets.
+- **Data Usage Monitor, Live Speed, Intruder Alarm & First-Seen Date:**
+  - **Top Data Consumers** ranked card with per-device `↓ / ↑` totals and a 6-second Live Speed monitor (`KB/s` / `Mbps`).
+  - **New Device Intruder Alarm** (native Android ringtone/tone + vibration + instant popup dialog with Block/Trust actions + red unread tab badge).
+  - Persisted **First-Seen Date & Time** (`Added: YYYY-MM-DD HH:mm`) on every device card.
+
+---
+
+## [v2.1.0] — 2026-12-25
+
+### العربية
+- **تخصيص تردد 2.4 GHz أو 5 GHz لكل جهاز:** أزرار اختيار مباشرة على كارت كل جهاز واي فاي (`2.4G فقط` / `5G فقط` / `الترددين معاً`) عبر فلتر الـ MAC لكل شبكة SSID على راوتر ZTE ZXHN H1601P.
+- إضافة اختبارات شاملة لتبديل تردد كل جهاز والتأكد من عدم تعارضه مع الحظر الكلي.
+
+### English
+- **Per-Device 2.4 GHz / 5 GHz Band Lock:** Direct selector pills (`2.4G Only` / `5G Only` / `Both Bands`) on wireless device cards using ZTE per-SSID WLAN MAC Filter rules (`wlan_macfilteraclpolicy_lua.lua` & `wlan_macfilterrule_lua.lua`).
+- Added unit and widget tests verifying band lock transitions without conflicting with full device blocking.
+
+---
+
+## [v2.0.1] — 2026-12-25
+
+### العربية
+- **دمج خط `Nizar_Cocon_Kurdish` بالكامل داخل التطبيق (أوفلاين):** أوزان Light و Regular و Bold لتصميم عربي وإنجليزي عصري ومتناسق.
+- **إصلاح كامل للغة العربية واتجاه RTL:** تفعيل `android:supportsRtl="true"` وإصلاح ربط `ar_EG` / `en_US` مع `Directionality` صريحة ومفتاح تبديل لغة بعرض كامل.
+
+### English
+- **Bundled `Nizar_Cocon_Kurdish` Offline Font Family:** Embedded Light, Regular, and Bold TrueType fonts across both Arabic and English themes.
+- **Arabic Locale & RTL Fix:** Enabled `android:supportsRtl="true"`, fixed `localeResolutionCallback` (`ar_EG`/`en_US`), enforced explicit `Directionality`, and upgraded the language toggle UI.
+
+---
+
+## [v2.0.0] — 2026-12-25
+
+### العربية
+- **دعم موحد لراوتر ZTE ZXHN H1601P (Wi-Fi 6 ثنائي التردد) + Huawei DG8045 في تطبيق واحد:**
+  - اكتشاف تلقائي لموديل الراوتر مع إمكانية الاختيار اليدوي من شاشة تسجيل الدخول.
+  - محرك كامل لبروتوكول ZTE Lua/XML V9+ مع دعم تشفير `AES-256-CBC` و `RSA-2048` أصلي على الأندرويد.
+  - دعم كامل لقنوات الـ 5 GHz (`36..161`) وعرض القناة `80 MHz` وإدارة شبكتي 2.4G و 5G.
+
+### English
+- **Unified Dual-Router Support (ZTE ZXHN H1601P Wi-Fi 6 + Huawei DG8045):**
+  - Added automatic router model detection (`AutoRouterClient`) plus manual model chips on the login screen.
+  - Built full ZTE Lua/XML V9+ driver (`ZteH1601pClient`) with native Android `AES-256-CBC` and `RSA-2048` crypto support.
+  - Added Dual-Band 5 GHz channel (`36..161`) and `80 MHz` width management.
+
+---
+
+## [v1.0.4] — 2026-12-25
+
+### العربية
+- **التحويل السريع بين 2.4 GHz و 5 GHz:** بطاقة تحويل فوري في تبويب الواي فاي (`2.4G فقط` / `5G فقط` / `الترددين معاً`).
+- **محدد سرعة الإنترنت الفوري لتوفير الباقة:** واجهة بارزة لاختيار السرعة من `1` إلى `54 Mbps` أو السرعة الكاملة بضغطة واحدة.
+- **إصلاح حفظ DNS على Huawei DG8045:** تمرير حقل `dnsmode` المطلوب من سوفت وير فودافون لضمان اعتماد الـ DNS المخصص.
+
+### English
+- **2.4 GHz ↔ 5 GHz Band Switcher:** Prominent one-tap radio band switcher on the Wi-Fi tab.
+- **Prominent Instant Internet Speed Limiter:** Dedicated Data Saver card with 1–54 Mbps and Unlimited presets plus an instant Apply button.
+- **Huawei DG8045 DNS Fix:** Added required `dnsmode` payload field so custom DNS profiles persist reliably.
+
+---
+
+## [v1.0.3] — 2026-12-25
+
+### العربية
+- **دخول عبر Android WebView الخفي (Headless WebView Login):** دعم تلقائي لصفحات الدخول المخصصة من فودافون كبديل فوري عند اختلاف تشفير السوفت وير.
+- **اكتشاف سريع يبدأ بـ HTTPS أولاً:** تقليل وقت الانتظار على الراوترات التي تحجب منفذ 80 وتعمل عبر HTTPS فقط.
+
+### English
+- **Headless Android WebView Login Fallback:** Automatically executes the router's native JavaScript login flow in a hidden 1×1 WebView and extracts session cookies & CSRF tokens when ISP firmware uses custom login hashing.
+- **HTTPS-First Discovery:** Probes HTTPS before HTTP to eliminate 20-second timeouts on port-80-blocked routers.
+
+---
+
+## [v1.0.2] — 2026-12-25
+
+### العربية
+- **دعم بروتوكول Huawei SCRAM-SHA-256:** إضافة مصادقة `user_login_nonce` → `user_login_proof` لنسخ سوفت وير Huawei DG8045 الأحدث مع بديل تلقائي للنسخ الأقدم.
+
+### English
+- **Huawei SCRAM-SHA-256 Authentication:** Added full `user_login_nonce` → `user_login_proof` login flow for newer Vodafone DG8045 firmwares alongside dual legacy SHA-256 fallback.
+
+---
+
+## [v1.0.1] — 2026-12-25
+
+### العربية
+- **جسر HTTP أصلي على أندرويد يدعم شهادات TLS القديمة والربط المباشر بشبكة الواي فاي:** حل مشاكل فشل الاتصال بالراوتر المحلي عند تفعيل بيانات الهاتف أو استخدام شهادات SSL قديمة.
+- **سجل تشخيص الاتصال (Login Diagnostics):** إظهار تفاصيل الطلبات والأكواد في شاشة الدخول مع زر نسخ سريع.
+- إصلاح تخطيط شريط التطبيق (AppBar) وتجربة الاستخدام.
+
+### English
+- **Native Android Legacy-TLS & Wi-Fi-Bound HTTP Bridge:** Binds router requests directly to the active Wi-Fi network and supports legacy self-signed router TLS certificates.
+- **Login Diagnostics Panel:** Added expandable API trace & copy button directly on the login screen.
+- Fixed AppBar layout alignment.
+
+---
+
+## [v1.0.0] — 2026-12-25
+
+### العربية
+- **الإصدار الأولي من VodaControl:** تطبيق أندرويد عصري بألوان **Vivid** (وضع ليلي ونهاري) وباللغتين **العربية والإنجليزية** للتحكم في راوتر **Vodafone Huawei DG8045**:
+  - لوحة التحكم الرئيسية وجودة خط الـ VDSL (السرعة، الـ SNR Margin، والـ Attenuation).
+  - إدارة الأجهزة المتصلة (حظر/فك حظر، جدولة ساعات السماح، وحظر MAC يدوي).
+  - إعدادات الواي فاي (تغيير الاسم والباسورد، إخفاء الشبكة، عزل الأجهزة، القناة، وقوة الإشارة).
+  - بروفايلات DNS الجاهزة (Cloudflare / AdGuard / Google / OpenDNS) وتجديد الـ IP عبر PPPoE.
+  - إعادة تشغيل الراوتر، تغيير باسورد الأدمن، ووضع التجربة التفاعلي (Demo Mode).
+
+### English
+- **Initial Release of VodaControl:** Modern Vivid Dark/Light bilingual (**Arabic / English**) Flutter Android app for **Vodafone Huawei DG8045**:
+  - Dashboard & VDSL line health metrics (sync rates, max rates, SNR Margin, Attenuation).
+  - Connected devices management (1-tap block/unblock, daily access schedules, manual MAC blocking).
+  - Wi-Fi management (SSID, password, hidden mode, client isolation, channel, TX power).
+  - 1-tap DNS presets (Cloudflare, AdGuard, Google, OpenDNS) & PPPoE IP renewal.
+  - Router reboot, admin password change, and offline interactive Demo Mode.

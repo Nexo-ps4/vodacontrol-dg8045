@@ -17,6 +17,7 @@ class ZteH1601pClient implements RouterClient {
 
   final Duration timeout;
   final bool useNativeTransport;
+  final String? preferredBaseUrl;
   final HttpClient _http;
 
   String _baseUrl = 'http://192.168.1.1';
@@ -44,11 +45,12 @@ class ZteH1601pClient implements RouterClient {
   String _lastWanUplink = '1';
 
   ZteH1601pClient({
-    this.timeout = const Duration(seconds: 12),
+    this.timeout = const Duration(seconds: 9),
     bool? useNativeTransport,
+    this.preferredBaseUrl,
   })  : useNativeTransport = useNativeTransport ?? Platform.isAndroid,
         _http = HttpClient() {
-    _http.connectionTimeout = const Duration(seconds: 8);
+    _http.connectionTimeout = const Duration(seconds: 6);
     _http.badCertificateCallback = (cert, host, port) => true;
   }
 
@@ -478,80 +480,132 @@ class ZteH1601pClient implements RouterClient {
 
   // ─────────────────────────── Scheme Probing & Detection ───────────────────────────
 
-  /// Non-destructive probe to detect whether [host] is a ZTE Lua/XML router.
+  /// Non-destructive parallel probe to detect whether [host] is a ZTE Lua/XML router
+  /// and which scheme (`http://` vs `https://`) responds immediately.
   static Future<({bool isZte, String? baseUrl})> probeHost(
     String rawHost, {
     bool? useNativeTransport,
   }) async {
+    final candidates = _buildCandidates(rawHost);
+    if (candidates.length == 1) {
+      return _probeSingleBase(
+        candidates.first,
+        useNativeTransport: useNativeTransport,
+      );
+    }
+
+    // Race HTTP and HTTPS concurrently so routers with dropped port 443
+    // (such as ZTE ZXHN H188A on HTTP port 80) respond in milliseconds instead of waiting for TCP timeout.
+    final completer = Completer<({bool isZte, String? baseUrl})>();
+    var remaining = candidates.length;
+    ({bool isZte, String? baseUrl})? nonZteResult;
+
+    for (final base in candidates) {
+      _probeSingleBase(base, useNativeTransport: useNativeTransport).then((r) {
+        if (completer.isCompleted) return;
+        if (r.isZte) {
+          completer.complete(r);
+          return;
+        }
+        if (r.baseUrl != null) {
+          nonZteResult ??= r;
+        }
+        remaining--;
+        if (remaining == 0 && !completer.isCompleted) {
+          completer.complete(nonZteResult ?? (isZte: false, baseUrl: null));
+        }
+      }).catchError((_) {
+        remaining--;
+        if (remaining == 0 && !completer.isCompleted) {
+          completer.complete(nonZteResult ?? (isZte: false, baseUrl: null));
+        }
+      });
+    }
+
+    return completer.future.timeout(
+      const Duration(seconds: 6),
+      onTimeout: () => nonZteResult ?? (isZte: false, baseUrl: null),
+    );
+  }
+
+  static Future<({bool isZte, String? baseUrl})> _probeSingleBase(
+    String base, {
+    bool? useNativeTransport,
+  }) async {
     final probeClient = ZteH1601pClient(
-      timeout: const Duration(seconds: 4),
+      timeout: const Duration(seconds: 3),
       useNativeTransport: useNativeTransport,
     );
+    probeClient._baseUrl = base;
     try {
-      final candidates = _buildCandidates(rawHost);
-      for (final base in candidates) {
-        probeClient._baseUrl = base;
-        try {
-          final entry = await probeClient._rawRequest(
-            'GET',
-            '/?_type=loginData&_tag=login_entry',
-            customTimeout: const Duration(seconds: 4),
-          );
-          if (entry.status >= 300 &&
-              entry.status < 400 &&
-              entry.location.startsWith('http')) {
-            final redirUri = Uri.tryParse(entry.location);
-            if (redirUri != null) {
-              probeClient._baseUrl =
-                  '${redirUri.scheme}://${redirUri.authority}';
-            }
-          }
-          if (entry.status == 200 &&
-              (entry.body.contains('sess_token') ||
-                  entry.body.contains('lockingTime') ||
-                  entry.body.contains('login_need_refresh'))) {
-            return (isZte: true, baseUrl: probeClient._baseUrl);
-          }
-
-          final root = await probeClient._rawRequest(
-            'GET',
-            '/',
-            customTimeout: const Duration(seconds: 4),
-          );
-          final low = root.body.toLowerCase();
-          if (root.status == 200 &&
-              (low.contains('frm_username') ||
-                  low.contains('_sessiontmptoken') ||
-                  low.contains('zxhn') ||
-                  low.contains('h1601') ||
-                  low.contains('h188a') ||
-                  low.contains('login_entry'))) {
-            return (isZte: true, baseUrl: probeClient._baseUrl);
-          }
-          if (root.status == 200 &&
-              (low.contains('csrf_param') ||
-                  low.contains('huawei') ||
-                  low.contains('dg8045') ||
-                  low.contains('index_username'))) {
-            return (isZte: false, baseUrl: probeClient._baseUrl);
-          }
-        } catch (_) {
-          // try next candidate scheme
+      final entry = await probeClient._rawRequest(
+        'GET',
+        '/?_type=loginData&_tag=login_entry',
+        customTimeout: const Duration(seconds: 3),
+      );
+      if (entry.status >= 300 &&
+          entry.status < 400 &&
+          entry.location.startsWith('http')) {
+        final redirUri = Uri.tryParse(entry.location);
+        if (redirUri != null) {
+          probeClient._baseUrl = '${redirUri.scheme}://${redirUri.authority}';
         }
       }
+      if (entry.status == 200 &&
+          (entry.body.contains('sess_token') ||
+              entry.body.contains('lockingTime') ||
+              entry.body.contains('login_need_refresh'))) {
+        return (isZte: true, baseUrl: probeClient._baseUrl);
+      }
+
+      final root = await probeClient._rawRequest(
+        'GET',
+        '/',
+        customTimeout: const Duration(seconds: 3),
+        isAjax: false,
+      );
+      final low = root.body.toLowerCase();
+      if (root.status == 200 &&
+          (low.contains('frm_username') ||
+              low.contains('_sessiontmptoken') ||
+              low.contains('zxhn') ||
+              low.contains('h1601') ||
+              low.contains('h188') ||
+              low.contains('h168') ||
+              low.contains('login_entry') ||
+              low.contains('login.gch') ||
+              low.contains('getpage=html'))) {
+        return (isZte: true, baseUrl: probeClient._baseUrl);
+      }
+      if (root.status == 200 &&
+          (low.contains('csrf_param') ||
+              low.contains('huawei') ||
+              low.contains('dg8045') ||
+              low.contains('index_username'))) {
+        return (isZte: false, baseUrl: probeClient._baseUrl);
+      }
+      return (isZte: false, baseUrl: null);
+    } catch (_) {
       return (isZte: false, baseUrl: null);
     } finally {
       probeClient.dispose();
     }
   }
 
-  static List<String> _buildCandidates(String rawHost) {
+  static List<String> _buildCandidates(String rawHost, {String? preferred}) {
     final clean = rawHost.trim().replaceAll(RegExp(r'/$'), '');
-    if (clean.startsWith('http://') || clean.startsWith('https://')) {
-      return [clean];
+    final list = <String>[];
+    if (preferred != null && preferred.trim().isNotEmpty) {
+      list.add(preferred.trim().replaceAll(RegExp(r'/$'), ''));
     }
-    // Try HTTPS first (modern ZTE V9+ / Vodafone 2026) then HTTP
-    return ['https://$clean', 'http://$clean'];
+    if (clean.startsWith('http://') || clean.startsWith('https://')) {
+      if (!list.contains(clean)) list.add(clean);
+      return list;
+    }
+    for (final c in ['http://$clean', 'https://$clean']) {
+      if (!list.contains(c)) list.add(c);
+    }
+    return list;
   }
 
   // ─────────────────────────── Authentication ───────────────────────────
@@ -566,7 +620,21 @@ class ZteH1601pClient implements RouterClient {
     _sessionTmpToken = '';
     _loggedIn = false;
 
-    final candidates = _buildCandidates(credentials.cleanHost);
+    // If no scheme was explicitly given and we don't have a preferredBaseUrl yet,
+    // run a fast parallel probe so we hit the active port (80 vs 443) immediately.
+    String? pref = preferredBaseUrl;
+    final clean = credentials.cleanHost;
+    if (pref == null &&
+        !clean.startsWith('http://') &&
+        !clean.startsWith('https://')) {
+      final fast = await probeHost(
+        clean,
+        useNativeTransport: useNativeTransport,
+      );
+      if (fast.baseUrl != null) pref = fast.baseUrl;
+    }
+
+    final candidates = _buildCandidates(clean, preferred: pref);
     RouterException? lastErr;
 
     for (final base in candidates) {
@@ -596,34 +664,33 @@ class ZteH1601pClient implements RouterClient {
   /// Verifies that the active ZTE session can actually read protected XML data
   /// rather than returning `SessionTimeout`.
   Future<bool> _verifySessionLive() async {
-    try {
-      await _primeView('statusMgr');
-      final probe = await _rawRequest(
-        'GET',
-        '/?_type=menuData&_tag=devmgr_statusmgr_lua.lua&_=${_ts()}',
-      );
-      if (probe.status >= 300 && probe.status < 400) return false;
-      if (isSessionTimeout(probe.body)) return false;
-      if (probe.body.contains('<OBJ_') ||
-          probe.body.contains('<Instance') ||
-          probe.body.contains('ajax_response_xml_root')) {
-        _inspectShellHtml(probe.body);
-        return true;
-      }
-      // Some firmware denies statusMgr to low-privilege users; try localNetStatus
-      await _primeView('localNetStatus');
-      final lanProbe = await _rawRequest(
-        'GET',
-        '/?_type=menuData&_tag=accessdev_landevs_lua.lua&_=${_ts()}',
-      );
-      if (lanProbe.status >= 300 && lanProbe.status < 400) return false;
-      if (isSessionTimeout(lanProbe.body)) return false;
-      return lanProbe.body.contains('<OBJ_') ||
-          lanProbe.body.contains('<Instance') ||
-          lanProbe.body.contains('ajax_response_xml_root');
-    } catch (_) {
+    const checkTimeout = Duration(seconds: 5);
+    Future<bool> checkPair(String viewTag, String dataTag) async {
+      try {
+        await _primeView(viewTag, customTimeout: checkTimeout);
+        final probe = await _rawRequest(
+          'GET',
+          '/?_type=menuData&_tag=$dataTag&_=${_ts()}',
+          customTimeout: checkTimeout,
+        );
+        if (probe.status >= 300 && probe.status < 400) return false;
+        if (isSessionTimeout(probe.body)) return false;
+        if (probe.body.contains('<OBJ_') ||
+            probe.body.contains('<Instance') ||
+            probe.body.contains('ajax_response_xml_root')) {
+          _inspectShellHtml(probe.body);
+          return true;
+        }
+      } catch (_) {}
       return false;
     }
+
+    if (await checkPair('statusMgr', 'devmgr_statusmgr_lua.lua')) return true;
+    if (await checkPair('localNetStatus', 'accessdev_landevs_lua.lua')) {
+      return true;
+    }
+    if (await checkPair('wlanBasic', 'wlan_wlansssidconf_lua.lua')) return true;
+    return false;
   }
 
   Future<void> _loginOnCurrentBase(RouterCredentials creds) async {
@@ -803,7 +870,7 @@ class ZteH1601pClient implements RouterClient {
         if (live) return;
 
         // If native SHA-256 cookie wasn't accepted by firmware, fall back to WebView once
-        if (useNativeTransport) {
+        if (useNativeTransport && _reauthInFlight == null) {
           final ok = await _tryWebViewFallback(creds);
           if (ok) return;
         }
@@ -814,8 +881,8 @@ class ZteH1601pClient implements RouterClient {
       }
 
       // If standard SHA256 was rejected on Android, try WebView login once
-      // (in case Vodafone H1601P 2026 firmware uses a custom login hash!)
-      if (useNativeTransport) {
+      // (in case Vodafone H1601P / H188A firmware uses a custom login hash!)
+      if (useNativeTransport && _reauthInFlight == null) {
         final ok = await _tryWebViewFallback(creds);
         if (ok) return;
       }
@@ -824,14 +891,14 @@ class ZteH1601pClient implements RouterClient {
         code: RouterErrorCode.badCredentials,
         messageEn: combinedMsg.isNotEmpty
             ? 'Invalid username or password ($combinedMsg).'
-            : 'Invalid username or password. Check the label on the back of your ZTE H1601P.',
+            : 'Invalid username or password. Check the label on the back of your ZTE router.',
         messageAr:
-            'اسم المستخدم أو كلمة المرور غير صحيحة. تأكد من البيانات المكتوبة على ظهر راوتر ZTE H1601P.',
+            'اسم المستخدم أو كلمة المرور غير صحيحة. تأكد من البيانات المكتوبة على ظهر راوتر ZTE.',
       );
     }
 
     // Fallback to WebView if response wasn't JSON
-    if (useNativeTransport) {
+    if (useNativeTransport && _reauthInFlight == null) {
       await _loginViaWebView(creds);
       return;
     }
@@ -852,13 +919,23 @@ class ZteH1601pClient implements RouterClient {
   }
 
   Future<void> _loginViaWebView(RouterCredentials creds) async {
-    final res = await _nativeHttp
-        .invokeMethod<Map<Object?, Object?>>('webViewLogin', {
-      'baseUrl': _baseUrl,
-      'username': creds.username,
-      'password': creds.password,
-      'timeoutMs': 22000,
-    });
+    Map<Object?, Object?>? res;
+    try {
+      res = await _nativeHttp
+          .invokeMethod<Map<Object?, Object?>>('webViewLogin', {
+        'baseUrl': _baseUrl,
+        'username': creds.username,
+        'password': creds.password,
+        'timeoutMs': 14000,
+      }).timeout(const Duration(seconds: 16));
+    } on TimeoutException {
+      _recordLog('WEBVIEW', _baseUrl, 408, 'timeout: WebView login timed out');
+      throw const RouterException(
+        code: RouterErrorCode.unreachable,
+        messageEn: 'Router WebView login timed out. Check router IP and Wi-Fi.',
+        messageAr: 'انتهت مهلة تسجيل الدخول عبر المتصفح المدمج. تأكد من اتصال الواي فاي وعنوان الراوتر.',
+      );
+    }
     final status = (res?['status'] ?? 'error').toString();
     final msg = (res?['message'] ?? '').toString();
     final cookie = (res?['cookie'] ?? '').toString();
@@ -910,7 +987,12 @@ class ZteH1601pClient implements RouterClient {
     if (stmp.isNotEmpty) _sessionTmpToken = unescapeJsHex(stmp);
 
     try {
-      final shell = await _rawRequest('GET', '/', isAjax: false);
+      final shell = await _rawRequest(
+        'GET',
+        '/',
+        customTimeout: const Duration(seconds: 5),
+        isAjax: false,
+      );
       _inspectShellHtml(shell.body);
     } catch (_) {}
 
@@ -951,8 +1033,7 @@ class ZteH1601pClient implements RouterClient {
           _loggedIn = false;
           rethrow;
         }
-        // Fallback to full login across candidate schemes
-        await login(c);
+        rethrow;
       }
     }();
     _reauthInFlight = future;
@@ -975,6 +1056,7 @@ class ZteH1601pClient implements RouterClient {
         'POST',
         '/?_type=loginData&_tag=logout_entry',
         formBody: body,
+        customTimeout: const Duration(seconds: 4),
       );
     } catch (_) {}
     _loggedIn = false;
@@ -987,11 +1069,16 @@ class ZteH1601pClient implements RouterClient {
 
   int _ts() => DateTime.now().millisecondsSinceEpoch;
 
-  Future<String> _primeView(String viewTag, {bool withMenu3 = true}) async {
+  Future<String> _primeView(
+    String viewTag, {
+    bool withMenu3 = true,
+    Duration? customTimeout,
+  }) async {
     final extra = withMenu3 ? '&Menu3Location=0' : '';
     final resp = await _rawRequest(
       'GET',
       '/?_type=menuView&_tag=$viewTag$extra&_=${_ts()}',
+      customTimeout: customTimeout,
     );
     _inspectShellHtml(resp.body);
     return resp.body;
@@ -1002,23 +1089,35 @@ class ZteH1601pClient implements RouterClient {
     String dataTag, {
     String extraQuery = '',
     bool retry = true,
+    Duration? customTimeout,
   }) async {
-    final viewHtml = await _primeView(viewTag);
+    final viewHtml = await _primeView(viewTag, customTimeout: customTimeout);
     if (isSessionTimeout(viewHtml) && retry) {
       await _reauthenticate();
-      return _getMenuData(viewTag, dataTag,
-          extraQuery: extraQuery, retry: false);
+      return _getMenuData(
+        viewTag,
+        dataTag,
+        extraQuery: extraQuery,
+        retry: false,
+        customTimeout: customTimeout,
+      );
     }
     final resp = await _rawRequest(
       'GET',
       '/?_type=menuData&_tag=$dataTag$extraQuery&_=${_ts()}',
+      customTimeout: customTimeout,
     );
     if ((isSessionTimeout(resp.body) ||
             (resp.status >= 300 && resp.status < 400)) &&
         retry) {
       await _reauthenticate();
-      return _getMenuData(viewTag, dataTag,
-          extraQuery: extraQuery, retry: false);
+      return _getMenuData(
+        viewTag,
+        dataTag,
+        extraQuery: extraQuery,
+        retry: false,
+        customTimeout: customTimeout,
+      );
     }
     _inspectShellHtml(resp.body);
     return resp.body;
@@ -1077,10 +1176,21 @@ class ZteH1601pClient implements RouterClient {
     }
   }
 
-  Future<String?> _safeGet(String viewTag, String dataTag,
-      {String extraQuery = ''}) async {
+  Future<String?> _safeGet(
+    String viewTag,
+    String dataTag, {
+    String extraQuery = '',
+    bool allowReauth = false,
+    Duration customTimeout = const Duration(seconds: 6),
+  }) async {
     try {
-      final xml = await _getMenuData(viewTag, dataTag, extraQuery: extraQuery);
+      final xml = await _getMenuData(
+        viewTag,
+        dataTag,
+        extraQuery: extraQuery,
+        retry: allowReauth,
+        customTimeout: customTimeout,
+      );
       if (xml.isEmpty || isSessionTimeout(xml)) return null;
       return xml;
     } on RouterException catch (e) {
@@ -1112,8 +1222,13 @@ class ZteH1601pClient implements RouterClient {
       }
     }
 
-    // 1. Device Info
-    final infoXml = await _safeGet('statusMgr', 'devmgr_statusmgr_lua.lua');
+    // 1. Device Info (only this initial probe may re-auth if session timed out;
+    // subsequent optional tags on models like ZTE H188A must never trigger reauth loops!)
+    final infoXml = await _safeGet(
+      'statusMgr',
+      'devmgr_statusmgr_lua.lua',
+      allowReauth: true,
+    );
     final info = _parseRouterInfo(infoXml ?? '');
 
     // 2. VDSL2 / DSL Line Stats

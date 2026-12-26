@@ -8,6 +8,22 @@ All notable changes and official releases for **Router Wizard** (formerly VodaCo
 
 ---
 
+## [v3.2.1] — 2026-12-26 — ZTE H188A Instant Connect & Anti-Hang Fix
+
+### العربية
+- **إصلاح جذري لمشكلة تعليق «جاري الاتصال...» على راوتر ZTE ZXHN H188A (وباقي راوترات ZTE):**
+  - **فحص متوازي لـ `HTTP` و `HTTPS` معاً (`Parallel Probe`):** بدلاً من انتظار مهلة `HTTPS` (بورت 443 المغلق في H188A)، يتم فحص البروتوكولين بالتوازي وتمرير العنوان الأسرع (`http://192.168.1.1`) مباشرة لمشغل ZTE بدون إعادة الفحص.
+  - **منع حلقة إعادة تسجيل الدخول أثناء جلب البيانات (`fetchAll`):** إيقاف إعادة المصادقة والـ WebView التلقائي عند طلب نقاط Lua الاختيارية غير الموجودة في H188A (مثل بعض نقاط QoS وفلتر المواقع) والتي كانت تسبب تعليقاً لعدة دقائق.
+  - **حماية كاملة من التعليق + زر «إلغاء الاتصال»:** إضافة مهلة قصوى شاملة (`35` ثانية) للاتصال، وإنهاء فوري للـ WebView عند خطأ الشبكة (`onReceivedError`)، ودعم إطارات H188A/GCH، مع إظهار زر **«إلغاء الاتصال»** أثناء الاتصال وتصحيح تضمين سجلات التشخيص عند الفشل.
+
+### English
+- **Fixed ZTE ZXHN H188A Hanging Indefinitely on "Connecting...":**
+  - **Parallel HTTP/HTTPS Fast-Probe:** Races `http://` and `https://` concurrently and forwards the live `baseUrl` straight into `ZteH1601pClient`, eliminating silent port-443 TCP timeouts on HTTP-only H188A routers.
+  - **Eliminated `fetchAll()` Re-Auth / WebView Cascade:** Optional Lua tags not present on ZTE H188A (e.g., certain QoS / URL-filter tags) no longer trigger repeated `_reauthenticate()` + 22s WebView loops.
+  - **Hard Anti-Hang Guards + Cancel Button:** Added a 35s overall connection timeout, Dart-side timeouts on native WebView/HTTP calls, immediate WebView `onReceivedError` abort, H188A frameset detection, a live **Cancel Connection** button on LoginScreen, and full diagnostics capture on failed attempts.
+
+---
+
 ## [v3.2.0] — 2026-12-26 — Cleaner Login & About Screen
 
 ### العربية

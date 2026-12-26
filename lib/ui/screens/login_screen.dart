@@ -517,44 +517,61 @@ class _LoginScreenState extends State<LoginScreen> {
                                       ),
                                     )
                                   : const Icon(Icons.bolt_rounded, size: 22),
-                              label: Text(
-                                c.isBusy ? s.connecting : s.connectBtn,
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w800,
+                                label: Text(
+                                  c.isBusy ? s.connecting : s.connectBtn,
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w800,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 12),
+                            if (c.isBusy) ...[
+                              const SizedBox(height: 10),
+                              TextButton.icon(
+                                onPressed: c.cancelConnect,
+                                style: TextButton.styleFrom(
+                                  foregroundColor: VividPalette.rose,
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 10),
+                                ),
+                                icon: const Icon(Icons.cancel_outlined, size: 18),
+                                label: Text(
+                                  s.t('إلغاء الاتصال', 'Cancel Connection'),
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 12),
 
-                          // Interactive Demo Mode Button
-                          OutlinedButton.icon(
-                            onPressed: c.isBusy ? null : _handleDemo,
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 14),
-                              side: BorderSide(
-                                color: VividPalette.cyan.withValues(alpha: 0.65),
-                                width: 1.5,
+                            // Interactive Demo Mode Button
+                            OutlinedButton.icon(
+                              onPressed: c.isBusy ? null : _handleDemo,
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(vertical: 14),
+                                side: BorderSide(
+                                  color: VividPalette.cyan.withValues(alpha: 0.65),
+                                  width: 1.5,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
                               ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(16),
+                              icon: const Icon(Icons.play_circle_fill_rounded,
+                                  color: VividPalette.cyan),
+                              label: Text(
+                                s.demoBtn,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: VividPalette.cyan,
+                                ),
                               ),
                             ),
-                            icon: const Icon(Icons.play_circle_fill_rounded,
-                                color: VividPalette.cyan),
-                            label: Text(
-                              s.demoBtn,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                                color: VividPalette.cyan,
-                              ),
-                            ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
                   if (c.lastError != null && c.apiLogs.isNotEmpty) ...[
                     const SizedBox(height: 14),
                     Card(

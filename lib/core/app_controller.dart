@@ -519,11 +519,33 @@ class AppController extends ChangeNotifier {
     );
   }
 
+  int _connectGeneration = 0;
+  RouterClient? _pendingConnectClient;
+
+  void cancelConnect() {
+    if (!_isBusy) return;
+    _connectGeneration++;
+    final pending = _pendingConnectClient;
+    _pendingConnectClient = null;
+    if (pending != null) {
+      _lastAttemptLogs = List.of(pending.logs);
+      pending.dispose();
+    }
+    _isBusy = false;
+    _lastError = strings.t(
+      'تم إلغاء محاولة الاتصال بالراوتر.',
+      'Router connection attempt was cancelled.',
+    );
+    notifyListeners();
+  }
+
   Future<String?> _connectWithClient(
     RouterClient client,
     RouterCredentials creds, {
     required bool persist,
   }) async {
+    final gen = ++_connectGeneration;
+    _pendingConnectClient = client;
     _isBusy = true;
     _lastError = null;
     _lastAttemptLogs = const [];
@@ -532,13 +554,32 @@ class AppController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      await client.login(creds);
-      final rawSnap = await client.fetchAll();
-      final snap = await _enrichSnapshot(rawSnap, isDemoMode: client.isDemo);
-      _client?.dispose();
-      _client = client;
-      _snapshot = snap;
-      _lastAttemptLogs = const [];
+      await () async {
+        await client.login(creds);
+        final rawSnap = await client.fetchAll();
+        if (gen != _connectGeneration) return;
+        final snap = await _enrichSnapshot(rawSnap, isDemoMode: client.isDemo);
+        if (gen != _connectGeneration) return;
+        _client?.dispose();
+        _client = client;
+        _pendingConnectClient = null;
+        _snapshot = snap;
+        _lastAttemptLogs = const [];
+      }().timeout(
+        const Duration(seconds: 35),
+        onTimeout: () => throw RouterException(
+          code: RouterErrorCode.unreachable,
+          messageEn:
+              'Connection timed out after 35s (${creds.cleanHost}). Tap Diagnostics below to inspect router responses or open the router web panel.',
+          messageAr:
+              'انتهت مهلة الاتصال بالراوتر بعد 35 ثانية (${creds.cleanHost}). تأكد من اختيار موديل الراوتر الصحيح أو اضغط «تفاصيل التشخيص» بالأسفل.',
+        ),
+      );
+
+      if (gen != _connectGeneration) {
+        client.dispose();
+        return null;
+      }
 
       if (persist) {
         _savedHost = creds.cleanHost;
@@ -559,18 +600,25 @@ class AppController extends ChangeNotifier {
       }
       return null;
     } on RouterException catch (e) {
+      if (gen != _connectGeneration) return null;
+      _pendingConnectClient = null;
       _lastAttemptLogs = List.of(client.logs);
       client.dispose();
       _lastError = e.localized(_isArabic);
       return _lastError;
     } catch (e) {
+      if (gen != _connectGeneration) return null;
+      _pendingConnectClient = null;
       _lastAttemptLogs = List.of(client.logs);
       client.dispose();
       _lastError = e.toString();
       return _lastError;
     } finally {
-      _isBusy = false;
-      notifyListeners();
+      if (gen == _connectGeneration) {
+        _pendingConnectClient = null;
+        _isBusy = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -580,7 +628,7 @@ class AppController extends ChangeNotifier {
     _isBusy = true;
     notifyListeners();
     try {
-      final raw = await c.fetchAll();
+      final raw = await c.fetchAll().timeout(const Duration(seconds: 28));
       _snapshot = await _enrichSnapshot(raw, isDemoMode: c.isDemo);
       _lastError = null;
       return null;
@@ -605,7 +653,7 @@ class AppController extends ChangeNotifier {
     try {
       await action(c);
       if (refreshAfter && _client != null) {
-        final raw = await c.fetchAll();
+        final raw = await c.fetchAll().timeout(const Duration(seconds: 28));
         _snapshot = await _enrichSnapshot(raw, isDemoMode: c.isDemo);
       }
       _lastError = null;
@@ -650,7 +698,7 @@ class AppController extends ChangeNotifier {
     buf.writeln('Host: ${_client?.activeBaseUrl ?? _savedHost}');
     buf.writeln('Model: ${_snapshot?.info.model ?? selectedModelSpec?.fullName ?? _savedRouterModel.name}');
     if (_lastError != null) buf.writeln('LastError: $_lastError');
-    final entries = _client?.logs ?? const <ApiLogEntry>[];
+    final entries = apiLogs;
     buf.writeln('--- Recent API Logs (${entries.length}) ---');
     for (final l in entries.take(25)) {
       buf.writeln('${l.method} ${l.path} [${l.statusCode ?? "ERR"}] ${l.summary}');

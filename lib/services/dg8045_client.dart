@@ -281,7 +281,7 @@ class Dg8045Client implements RouterClient {
             'body': ?bodyBytes,
             'timeoutMs': timeout.inMilliseconds,
           },
-        );
+        ).timeout(timeout + const Duration(seconds: 2));
         if (raw != null) {
           final status = (raw['statusCode'] as int?) ?? 0;
           final bytes = (raw['body'] as Uint8List?) ?? Uint8List(0);

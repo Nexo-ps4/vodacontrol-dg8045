@@ -71,7 +71,10 @@ class AutoRouterClient implements RouterClient {
           useNativeTransport: useNativeTransport,
         );
         if (probe.isZte) {
-          final zte = ZteH1601pClient(useNativeTransport: useNativeTransport);
+          final zte = ZteH1601pClient(
+            useNativeTransport: useNativeTransport,
+            preferredBaseUrl: probe.baseUrl,
+          );
           _delegate = zte;
           await zte.login(credentials);
           return;
@@ -87,11 +90,13 @@ class AutoRouterClient implements RouterClient {
     }
 
     RouterModel target = credentials.routerModel;
+    String? detectedBaseUrl;
     if (target == RouterModel.auto) {
       final probe = await ZteH1601pClient.probeHost(
         credentials.cleanHost,
         useNativeTransport: useNativeTransport,
       );
+      detectedBaseUrl = probe.baseUrl;
       if (probe.isZte) {
         target = RouterModel.zteH1601p;
         _logProbe(
@@ -110,7 +115,10 @@ class AutoRouterClient implements RouterClient {
     }
 
     final client = target == RouterModel.zteH1601p
-        ? ZteH1601pClient(useNativeTransport: useNativeTransport)
+        ? ZteH1601pClient(
+            useNativeTransport: useNativeTransport,
+            preferredBaseUrl: detectedBaseUrl,
+          )
         : Dg8045Client();
 
     _delegate = client;

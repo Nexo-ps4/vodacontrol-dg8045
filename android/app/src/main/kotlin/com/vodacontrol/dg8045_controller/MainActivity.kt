@@ -578,6 +578,12 @@ class MainActivity : FlutterActivity() {
                     || document.getElementById('top_main_menu')
                     || document.getElementById('template_page')
                     || document.getElementById('mn_home')
+                    || document.getElementById('mn_internet')
+                    || document.getElementById('mn_localnet')
+                    || document.getElementById('mainFrame')
+                    || document.getElementById('topFrame')
+                    || document.getElementById('menu_div')
+                    || document.querySelector('frameset')
                   );
 
                   var huaweiLoggedIn = !!(
@@ -652,6 +658,23 @@ class MainActivity : FlutterActivity() {
             ) {
                 // Local router self-signed / legacy certificate
                 handler?.proceed()
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: android.webkit.WebResourceRequest?,
+                error: android.webkit.WebResourceError?,
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true && !finished.get()) {
+                    cleanupAndReply(
+                        mapOf(
+                            "status" to "error",
+                            "message" to "WebView network error: ${error?.description ?: "unreachable"}",
+                            "debug" to (request.url?.toString() ?: baseUrl),
+                        ),
+                    )
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {

@@ -15,11 +15,12 @@ void main() {
     await tester.pumpWidget(VodaControlApp(controller: controller));
     await tester.pumpAndSettle();
 
-    // Verify Arabic login screen & router selector chips render by default
-    expect(find.text('VodaControl'), findsOneWidget);
+    // Verify Arabic login screen & Router Wizard branding + 62-router selector
+    expect(find.text('Router Wizard'), findsOneWidget);
     expect(find.text('اتصال بالراوتر'), findsOneWidget);
     expect(find.text('ZTE H1601P'), findsOneWidget);
     expect(find.text('Huawei DG8045'), findsOneWidget);
+    expect(find.text('62'), findsOneWidget);
 
     // Toggle to English
     await tester.tap(find.text('English'));

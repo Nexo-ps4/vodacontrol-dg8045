@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/router_catalog.dart';
 import '../models/router_models.dart';
 import '../services/auto_router_client.dart';
 import '../services/demo_router_client.dart';
@@ -26,6 +27,7 @@ class AppController extends ChangeNotifier {
   static const _kPass = 'pref_router_pass';
   static const _kRemember = 'pref_remember_creds';
   static const _kModel = 'pref_router_model';
+  static const _kModelId = 'pref_router_model_id_v1';
   static const _kKnownDevices = 'pref_known_devices_v1';
   static const _kAlarmEnabled = 'pref_new_device_alarm_v1';
 
@@ -38,6 +40,7 @@ class AppController extends ChangeNotifier {
   String _savedUser = 'vodafone';
   String _savedPass = '';
   RouterModel _savedRouterModel = RouterModel.auto;
+  String _savedModelId = RouterCatalog.autoId;
 
   RouterClient? _client;
   RouterSnapshot? _snapshot;
@@ -65,6 +68,8 @@ class AppController extends ChangeNotifier {
   String get savedUser => _savedUser;
   String get savedPass => _savedPass;
   RouterModel get savedRouterModel => _savedRouterModel;
+  String get savedModelId => _savedModelId;
+  RouterModelSpec? get selectedModelSpec => RouterCatalog.byId(_savedModelId);
 
   Locale get locale =>
       _isArabic ? const Locale('ar', 'EG') : const Locale('en', 'US');
@@ -110,6 +115,7 @@ class AppController extends ChangeNotifier {
         (m) => m.name == modelName,
         orElse: () => RouterModel.auto,
       );
+      _savedModelId = prefs.getString(_kModelId) ?? RouterCatalog.autoId;
       _loadKnownDevicesFromPrefs(prefs);
       notifyListeners();
     } catch (_) {}
@@ -383,6 +389,39 @@ class AppController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> setSelectedModelId(String modelId) async {
+    _savedModelId = modelId;
+    final spec = RouterCatalog.byId(modelId);
+    if (spec == null) {
+      _savedRouterModel = RouterModel.auto;
+    } else if (spec.family == RouterProtocolFamily.zteLuaV9) {
+      _savedRouterModel = RouterModel.zteH1601p;
+    } else if (spec.family == RouterProtocolFamily.huaweiAtp) {
+      _savedRouterModel = RouterModel.huaweiDg8045;
+    } else {
+      _savedRouterModel = RouterModel.auto;
+    }
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kModelId, modelId);
+      await prefs.setString(_kModel, _savedRouterModel.name);
+    } catch (_) {}
+  }
+
+  Future<void> openRouterWebPanel() async {
+    final raw = activeBaseUrl.isNotEmpty && !isDemo
+        ? activeBaseUrl
+        : (_savedHost.startsWith('http') ? _savedHost : 'http://$_savedHost');
+    final title = _snapshot?.info.model ?? selectedModelSpec?.fullName ?? 'Router Wizard';
+    try {
+      await _nativeChannel.invokeMethod('openRouterWebPanel', {
+        'url': raw,
+        'title': title,
+      });
+    } catch (_) {}
+  }
+
   Future<void> toggleLanguage() async {
     _isArabic = !_isArabic;
     notifyListeners();
@@ -564,9 +603,9 @@ class AppController extends ChangeNotifier {
 
   String buildDiagnosticsReport() {
     final buf = StringBuffer();
-    buf.writeln('VodaControl Diagnostics (${DateTime.now().toIso8601String()})');
+    buf.writeln('Router Wizard Diagnostics (${DateTime.now().toIso8601String()})');
     buf.writeln('Host: ${_client?.activeBaseUrl ?? _savedHost}');
-    buf.writeln('Model: ${_snapshot?.info.model ?? _savedRouterModel.name}');
+    buf.writeln('Model: ${_snapshot?.info.model ?? selectedModelSpec?.fullName ?? _savedRouterModel.name}');
     if (_lastError != null) buf.writeln('LastError: $_lastError');
     final entries = _client?.logs ?? const <ApiLogEntry>[];
     buf.writeln('--- Recent API Logs (${entries.length}) ---');

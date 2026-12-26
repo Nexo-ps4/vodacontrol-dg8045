@@ -12,12 +12,14 @@ class RouterCredentials {
   final String username;
   final String password;
   final RouterModel routerModel;
+  final String? modelId; // ID from RouterCatalog (or null / 'auto')
 
   const RouterCredentials({
     required this.host,
     required this.username,
     required this.password,
     this.routerModel = RouterModel.auto,
+    this.modelId,
   });
 
   String get cleanHost {

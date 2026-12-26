@@ -1,36 +1,39 @@
-# VodaControl — ZTE ZXHN H1601P (Wi-Fi 6) & Huawei DG8045
+# Router Wizard — Smart Multi-Router Controller (62+ Models)
 
-تطبيق أندرويد عصري بألوان **Vivid** وخط **Nizar_Cocon_Kurdish** ودعم كامل للغتين **العربية (RTL)** و**الإنجليزية (LTR)** للتحكم الشامل في راوترات فودافون مصر **ZTE ZXHN H1601P (Wi-Fi 6)** و **Huawei DG8045** في تطبيق واحد مع اكتشاف تلقائي للموديل.
+تطبيق أندرويد عصري بألوان **Vivid** وخط **Nizar_Cocon_Kurdish** ودعم كامل للغتين **العربية (RTL)** و**الإنجليزية (LTR)** للتحكم الشامل في **62 موديل راوتر** من **12 شركة** (ZTE · Huawei · Zyxel · TP-Link · D-Link · Nokia · FiberHome · Tianyi · Greenpacket · Thomson · Technicolor · BeWan).
 
-Modern Vivid Bilingual (**Arabic / English**) Android controller app for Vodafone Egypt **ZTE ZXHN H1601P (Wi-Fi 6 Dual-Band)** & **Huawei DG8045** VDSL2 routers.
+Modern Vivid Bilingual (**Arabic / English**) Android router controller supporting **62 router models** across **12 brands** with Auto-Detection, QoS & Speed Control, Parental Controls, Data Usage Monitor, Intruder Alarm, and Built-in Web Admin Panel.
 
 ---
 
-## التحميل المباشر للأندرويد / Direct APK Download (v2.4.0)
-- **أغلب الهواتف الحديثة (`arm64-v8a` — موصى به):** [VodaControl-DG8045-arm64.apk (19.6 MB)](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/VodaControl-DG8045-arm64.apk)
-- **الهواتف الأقدم (`armeabi-v7a`):** [VodaControl-DG8045-arm32.apk (17.5 MB)](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/VodaControl-DG8045-arm32.apk)
+## التحميل المباشر للأندرويد / Direct APK Download (v3.0.0)
+- **أغلب الهواتف الحديثة (`arm64-v8a` — موصى به):** [RouterWizard-arm64.apk](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/RouterWizard-arm64.apk)
+- **الهواتف الأقدم (`armeabi-v7a`):** [RouterWizard-arm32.apk](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/RouterWizard-arm32.apk)
 - **سجل التحديثات الكامل (عربي + إنجليزي):** [CHANGELOG.md](./CHANGELOG.md) · [All Releases](https://github.com/Nexo-ps4/vodacontrol-dg8045/releases)
 
-### طريقة التثبيت / Installation
-1. حمّل ملف **VodaControl-DG8045-arm64.apk** على هاتفك الأندرويد.
-2. افتح الملف واسمح بالتثبيت من مصادر غير معروفة (*Install unknown apps*).
-3. اتصل بواي فاي الراوتر وسجّل الدخول ببيانات صفحة الراوتر (`vodafone` أو `admin` + كلمة المرور المكتوبة خلف الراوتر بحروفها الدقيقة) — أو جرّب **وضع التجربة (Demo Mode)** أولاً.
+---
+
+## الراوترات المدعومة (62 موديل / 12 شركة) — Supported Routers
+- **ZTE (14):** ZXHN H1601P, ZXV10 W300, ZXHN H108N, ZXHN H108N V2.5, ZXHN H168N V3.1, ZXHN H168N V3.5, ZXHN H188A, ZXHN H188A V2, ZXHN H188A V2.1, ZXHN H188A V6, ZXHN H299N, ZXHN F660, ZXHN F670L, ZXHN F680
+- **Huawei (19):** HG520b, HG520c, HG530, HG531 V1, HG531s V1, HG532e, HG532n, HG630 V2, HG633, HG658 V2, EchoLife DG8045, DN8245V, DN8245V-56, DG8245X6, EchoLife HG8145V5, EchoLife HG8145X6-10, EchoLife HG8245H, EchoLife HG8245H5, EchoLife HG8245V5
+- **Zyxel (4):** P-660HNU-T1, VMG3625-T20A, VMG3625-T50B, DX3301-T0
+- **TP-Link (6):** TD-W8901N, TD-W8951ND, TD-W8961N, TD-W9950, TD-W9960, VN020-F3
+- **D-Link (8):** Etisalat 4Q2T, DSL-224, DSL-245GE, DSL-2640U, DSL-2730U, DSL-2740U, DSL-2750U, DSL-2790U
+- **Nokia (3):** G-140W-C, G-240W-C, G-1425G
+- **FiberHome (2):** HG6145D2, AN5506-02FG
+- **Tianyi (1):** TG7161U ONT
+- **Greenpacket (1):** IL-410TD-A
+- **Thomson (2):** TG585 v7, TG585 v8
+- **Technicolor (1):** TG582n
+- **BeWan (1):** iBox
 
 ---
 
 ## المميزات الرئيسية / Key Features
-- **الرقابة الأبوية الكاملة (Parental Controls):** درع حماية العائلة التلقائي (حجب الإباحية والإعلانات بضغطة واحدة)، جداول وقت النوم والمذاكرة بأيام الأسبوع لكل جهاز، حظر مواقع محددة لكل جهاز (`URL0..URL9`) أو للشبكة بالكامل، ووضع القائمة السوداء والبيضاء.
-- **لوحة التحكم وجودة الخط (Dashboard & VDSL Health):** سرعة التحميل والرفع الحالية مقابل أقصى سرعة للخط، وتقييم تلقائي لجودة الخط (`SNR Margin` & `Attenuation`) مع تشخيص فوري للاتصال.
-- **إدارة الأجهزة، استهلاك البيانات، والإنذار (Devices, Usage & Intruder Alarm):**
-  - بطاقة **الأكثر استهلاكاً للإنترنت** مع مراقبة حية كل 6 ثوانٍ (`↓ / ↑` + `KB/s` / `Mbps`).
-  - **إنذار فوري (صوت + اهتزاز + نافذة تحذير)** عند اتصال أي جهاز جديد غير معروف + حفظ **تاريخ وساعة الإضافة**.
-  - تخصيص تردد **2.4 GHz أو 5 GHz لكل جهاز**، حظر/فك حظر بضغطة واحدة، وجدولة أوقات السماح.
-- **منظومة QoS وتحديد السرعة الكاملة (QoS & Speed Manager):**
-  - تحديد سرعة **Download** و **Upload** وأولوية (**High / Normal / Low**) لكل جهاز على حدة.
-  - 4 أوضاع ذكية: **Gaming Mode** (تقليل التأخير)، **Streaming Mode** (فيديو مستقر)، **Fair Share** (توزيع السرعة بالتساوي)، و **Balanced**.
-  - اختيار جهاز صاحب أولوية قصوى + **تحديد سرعة قصوى للشبكة بالكامل** + مفتاح تشغيل QoS الرئيسي.
-- **الواي فاي وتوفير الباقة (Wi-Fi 6 Dual-Band & Speed Limiter):** التحويل الفوري بين 2.4G و 5G، تعديل الاسم والباسورد، إخفاء الشبكة، عزل الأجهزة، وقنوات الـ 5GHz وعرض `80 MHz`.
-- **الشبكة والـ DNS والأدوات (Network, DNS & Tools):** بروفايلات DNS بضغطة واحدة (Cloudflare / AdGuard / Family Safe / Google / OpenDNS)، تجديد الـ IP عبر PPPoE، إعادة تشغيل الراوتر، وتغيير باسورد الأدمن.
+- **الرقابة الأبوية الكاملة (Parental Controls):** درع حماية العائلة التلقائي (AdGuard/Cloudflare/OpenDNS Family)، جداول وقت النوم والمذاكرة بأيام الأسبوع، حظر مواقع محددة لكل جهاز (`URL0..URL9`) أو للشبكة بالكامل.
+- **منظومة QoS وتحديد السرعة الكاملة (QoS & Speed Manager):** تحديد سرعة Download/Upload وأولوية لكل جهاز، أوضاع **Gaming / Streaming / Fair Share / Balanced**، اختيار الجهاز صاحب الأولوية، والحد الأقصى للشبكة بالكامل.
+- **إدارة الأجهزة، استهلاك البيانات، والإنذار:** بطاقة **الأكثر استهلاكاً للإنترنت** مع مراقبة حية كل 6 ثوانٍ، **إنذار فوري** عند اتصال أي جهاز غريب + حفظ **تاريخ وساعة الإضافة**، وتخصيص تردد **2.4/5 GHz لكل جهاز**.
+- **الواي فاي والـ DNS ولوحة الراوتر المدمجة:** التحويل بين 2.4G و 5G، محدد سرعة الواي فاي لتوفير الباقة، بروفايلات DNS بضغطة واحدة، وفتح **لوحة الراوتر الكاملة داخل التطبيق** بدون أخطاء شهادة SSL.
 
 ---
 

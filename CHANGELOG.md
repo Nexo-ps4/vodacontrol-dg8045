@@ -1,10 +1,44 @@
-# سجل التحديثات / Changelog — VodaControl
+# سجل التحديثات / Changelog — Router Wizard
 
-جميع التغييرات والتحديثات الرسمية لتطبيق **VodaControl** (للتحكم في راوترات فودافون مصر **ZTE ZXHN H1601P Wi-Fi 6** و **Huawei DG8045**).  
-All notable changes and official releases for **VodaControl** (Vodafone Egypt **ZTE ZXHN H1601P Wi-Fi 6** & **Huawei DG8045** router controller).
+جميع التغييرات والتحديثات الرسمية لتطبيق **Router Wizard** (سابقاً VodaControl) — التحكم الذكي في **62 موديل راوتر** من **12 شركة عالمية**.  
+All notable changes and official releases for **Router Wizard** (formerly VodaControl) — smart control for **62 router models** across **12 brands**.
 
 > **روابط سريعة / Quick Links:**  
-> [صفحة الإصدارات / Releases](https://github.com/Nexo-ps4/vodacontrol-dg8045/releases) · [تحميل APK (arm64)](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/VodaControl-DG8045-arm64.apk) · [تحميل APK (arm32)](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/VodaControl-DG8045-arm32.apk)
+> [صفحة الإصدارات / Releases](https://github.com/Nexo-ps4/vodacontrol-dg8045/releases) · [تحميل RouterWizard APK (arm64)](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/RouterWizard-arm64.apk) · [تحميل RouterWizard APK (arm32)](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/RouterWizard-arm32.apk)
+
+---
+
+## [v3.0.0] — 2026-12-26 — Router Wizard Edition
+
+### العربية
+- **إعادة تسمية التطبيق رسمياً إلى `Router Wizard`:** تحديث اسم التطبيق على الأندرويد وداخل الواجهات العربية والإنجليزية وملفات الـ APK (`RouterWizard-arm64.apk` و `RouterWizard-arm32.apk`).
+- **دعم كتالوج ضخم يضم 62 موديل راوتر من 12 شركة عالمية** مع نافذة بحث وتصفية حسب الشركة في شاشة تسجيل الدخول + تعبئة تلقائية للـ IP الافتراضي (`192.168.1.1` / `192.168.100.1`) وأسماء المستخدمين الافتراضية لكل شركة:
+  - **ZTE (14 موديل):** `ZXHN H1601P`، `ZXV10 W300`، `ZXHN H108N`، `H108N V2.5`، `H168N V3.1`، `H168N V3.5`، `H188A`، `H188A V2`، `H188A V2.1`، `H188A V6`، `H299N`، `F660`، `F670L`، `F680`.
+  - **Huawei (19 موديل):** `HG520b`، `HG520c`، `HG530`، `HG531 V1`، `HG531s V1`، `HG532e`، `HG532n`، `HG630 V2`، `HG633`، `HG658 V2`، `EchoLife DG8045`، `DN8245V`، `DN8245V-56`، `DG8245X6`، `EchoLife HG8145V5`، `HG8145X6-10`، `HG8245H`، `HG8245H5`، `HG8245V5`.
+  - **Zyxel (4 موديلات):** `P-660HNU-T1`، `VMG3625-T20A`، `VMG3625-T50B`، `DX3301-T0` (مع دعم بروتوكول Zyxel DAL JSON).
+  - **TP-Link (6 موديلات):** `TD-W8901N`، `TD-W8951ND`، `TD-W8961N`، `TD-W9950`، `TD-W9960`، `VN020-F3`.
+  - **D-Link (8 موديلات):** `Etisalat 4Q2T`، `DSL-224`، `DSL-245GE`، `DSL-2640U`، `DSL-2730U`، `DSL-2740U`، `DSL-2750U`، `DSL-2790U`.
+  - **Nokia (3 موديلات):** `G-140W-C`، `G-240W-C`، `G-1425G`.
+  - **FiberHome (موديلان):** `HG6145D2`، `AN5506-02FG`.
+  - **Tianyi / Greenpacket / Thomson / Technicolor / BeWan (6 موديلات):** `Tianyi TG7161U ONT`، `Greenpacket IL-410TD-A`، `Thomson TG585 v7`، `Thomson TG585 v8`، `Technicolor TG582n`، `BeWan iBox`.
+- **محرك اتصال متعدد الشركات (`UniversalRouterClient`) + لوحة ويب مدمجة داخل التطبيق:**
+  - توجيه تلقائي لراوترات ZTE Lua V9+ و Huawei ATP إلى المشغلات الكاملة، مع مشغل متعدد البروتوكولات (`Zyxel DAL JSON` + `Huawei ONT` + `ZTE GCH` + `HTTP Basic` + `WebView`).
+  - زر **«فتح لوحة الراوتر الكاملة داخل التطبيق»** في تبويب الأدوات لفتح صفحة إعدادات أي راوتر مباشرة بدون مشاكل شهادات SSL.
+
+### English
+- **Rebranded App to `Router Wizard`:** Updated Android launcher name, in-app Arabic & English UI branding, diagnostics header, and APK filenames (`RouterWizard-arm64.apk` & `RouterWizard-arm32.apk`).
+- **Expanded Support Catalog to 62 Router Models Across 12 Brands** with a searchable, brand-filtered model picker on Login that auto-fills default gateway IPs (`192.168.1.1` / `192.168.100.1`) and username presets:
+  - **ZTE (14):** `ZXHN H1601P`, `ZXV10 W300`, `ZXHN H108N`, `H108N V2.5`, `H168N V3.1`, `H168N V3.5`, `H188A`, `H188A V2`, `H188A V2.1`, `H188A V6`, `H299N`, `F660`, `F670L`, `F680`.
+  - **Huawei (19):** `HG520b`, `HG520c`, `HG530`, `HG531 V1`, `HG531s V1`, `HG532e`, `HG532n`, `HG630 V2`, `HG633`, `HG658 V2`, `EchoLife DG8045`, `DN8245V`, `DN8245V-56`, `DG8245X6`, `EchoLife HG8145V5`, `HG8145X6-10`, `HG8245H`, `HG8245H5`, `HG8245V5`.
+  - **Zyxel (4):** `P-660HNU-T1`, `VMG3625-T20A`, `VMG3625-T50B`, `DX3301-T0` (including native Zyxel DAL JSON support).
+  - **TP-Link (6):** `TD-W8901N`, `TD-W8951ND`, `TD-W8961N`, `TD-W9950`, `TD-W9960`, `VN020-F3`.
+  - **D-Link (8):** `Etisalat 4Q2T`, `DSL-224`, `DSL-245GE`, `DSL-2640U`, `DSL-2730U`, `DSL-2740U`, `DSL-2750U`, `DSL-2790U`.
+  - **Nokia (3):** `G-140W-C`, `G-240W-C`, `G-1425G`.
+  - **FiberHome (2):** `HG6145D2`, `AN5506-02FG`.
+  - **Tianyi / Greenpacket / Thomson / Technicolor / BeWan (6):** `Tianyi TG7161U ONT`, `Greenpacket IL-410TD-A`, `Thomson TG585 v7`, `Thomson TG585 v8`, `Technicolor TG582n`, `BeWan iBox`.
+- **Multi-Vendor Engine (`UniversalRouterClient`) & Built-in In-App Router Web Panel:**
+  - Automatically dispatches ZTE Lua V9+ and Huawei ATP models to full native drivers, and handles Zyxel DAL JSON, Huawei ONTs, ZTE Legacy, HTTP Basic, and WebView login for all other models.
+  - Added **Open Full Router Web Admin Panel** inside Tools with automatic self-signed SSL bypass.
 
 ---
 

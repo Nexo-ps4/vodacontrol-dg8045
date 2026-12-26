@@ -1,11 +1,15 @@
+import '../models/router_catalog.dart';
 import '../models/router_models.dart';
 import 'dg8045_client.dart';
 import 'router_client.dart';
+import 'universal_router_client.dart';
 import 'zte_h1601p_client.dart';
 
-/// Unified router client that automatically detects whether the gateway is a
-/// **ZTE ZXHN H1601P** (Lua/XML V9+) or a **Huawei DG8045** (Atp JSON), or
-/// connects directly using the explicitly chosen [RouterModel].
+/// Unified Router Wizard client supporting all 62 routers in [RouterCatalog]:
+/// - **ZTE V9+ Lua/XML** (`ZteH1601pClient`)
+/// - **Huawei ATP JSON/SCRAM** (`Dg8045Client`)
+/// - **Zyxel / TP-Link / D-Link / Nokia / FiberHome / Huawei ONT / ZTE Legacy /
+///   Tianyi / Greenpacket / Thomson / Technicolor / BeWan** (`UniversalRouterClient`)
 class AutoRouterClient implements RouterClient {
   final bool? useNativeTransport;
   RouterClient? _delegate;
@@ -44,6 +48,44 @@ class AutoRouterClient implements RouterClient {
     _delegate?.dispose();
     _delegate = null;
 
+    final spec = RouterCatalog.byId(credentials.modelId);
+
+    if (spec != null) {
+      _logProbe('Selected model: ${spec.fullName} (${spec.family.name})');
+      if (spec.family == RouterProtocolFamily.zteLuaV9) {
+        final client = ZteH1601pClient(useNativeTransport: useNativeTransport);
+        _delegate = client;
+        await client.login(credentials);
+        return;
+      }
+      if (spec.family == RouterProtocolFamily.huaweiAtp) {
+        final client = Dg8045Client();
+        _delegate = client;
+        await client.login(credentials);
+        return;
+      }
+      if (spec.family == RouterProtocolFamily.zteLegacyWeb) {
+        // Some H168N V3.1 / F660 revisions support ZTE Lua V9+; check quickly
+        final probe = await ZteH1601pClient.probeHost(
+          credentials.cleanHost,
+          useNativeTransport: useNativeTransport,
+        );
+        if (probe.isZte) {
+          final zte = ZteH1601pClient(useNativeTransport: useNativeTransport);
+          _delegate = zte;
+          await zte.login(credentials);
+          return;
+        }
+      }
+      final uni = UniversalRouterClient(
+        spec: spec,
+        useNativeTransport: useNativeTransport,
+      );
+      _delegate = uni;
+      await uni.login(credentials);
+      return;
+    }
+
     RouterModel target = credentials.routerModel;
     if (target == RouterModel.auto) {
       final probe = await ZteH1601pClient.probeHost(
@@ -59,7 +101,7 @@ class AutoRouterClient implements RouterClient {
       } else {
         target = RouterModel.huaweiDg8045;
         _logProbe(
-          'Auto-detected Huawei DG8045 gateway (${probe.baseUrl ?? credentials.cleanHost})',
+          'Auto-detected Huawei ATP gateway (${probe.baseUrl ?? credentials.cleanHost})',
           path: probe.baseUrl ?? credentials.cleanHost,
         );
       }

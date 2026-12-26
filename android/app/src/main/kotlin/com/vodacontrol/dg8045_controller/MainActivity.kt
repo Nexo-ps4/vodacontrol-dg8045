@@ -156,9 +156,100 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "openRouterWebPanel" -> {
+                        val url = call.argument<String>("url") ?: "http://192.168.1.1"
+                        val title = call.argument<String>("title") ?: "Router Wizard"
+                        mainHandler.post {
+                            try {
+                                showRouterWebPanelDialog(url, title)
+                                result.success(true)
+                            } catch (e: Throwable) {
+                                result.error("WEB_PANEL_ERR", e.message, null)
+                            }
+                        }
+                    }
+
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun showRouterWebPanelDialog(url: String, title: String) {
+        val dialog = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val layout = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        val webView = WebView(this)
+        val bar = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            setBackgroundColor(android.graphics.Color.parseColor("#131528"))
+            setPadding(24, 24, 24, 24)
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val titleView = android.widget.TextView(this).apply {
+            text = title
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 15f
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f,
+            )
+        }
+        val refreshBtn = android.widget.Button(this).apply {
+            text = "↻"
+            setOnClickListener { webView.reload() }
+        }
+        val closeBtn = android.widget.Button(this).apply {
+            text = "✕"
+            setOnClickListener { dialog.dismiss() }
+        }
+        bar.addView(titleView)
+        bar.addView(refreshBtn)
+        bar.addView(closeBtn)
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        }
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+        webView.webViewClient = object : WebViewClient() {
+            @SuppressLint("WebViewClientOnReceivedSslError")
+            override fun onReceivedSslError(
+                view: WebView?,
+                handler: SslErrorHandler?,
+                error: SslError?,
+            ) {
+                handler?.proceed()
+            }
+        }
+        webView.layoutParams = android.widget.LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            0,
+            1f,
+        )
+        layout.addView(bar)
+        layout.addView(webView)
+        dialog.setContentView(layout)
+        dialog.setOnDismissListener {
+            try {
+                webView.stopLoading()
+                webView.destroy()
+            } catch (_: Throwable) {}
+        }
+        dialog.show()
+        webView.loadUrl(url)
     }
 
     private fun sha256Bytes(input: String): ByteArray {

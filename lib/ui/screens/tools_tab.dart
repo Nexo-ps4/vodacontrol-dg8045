@@ -236,6 +236,24 @@ class _ToolsTabState extends State<ToolsTab> {
                 leading: Container(
                   padding: const EdgeInsets.all(9),
                   decoration: BoxDecoration(
+                    color: VividPalette.violet.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(Icons.open_in_browser_rounded,
+                      color: VividPalette.violet),
+                ),
+                title: Text(s.openWebPanelTitle,
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text(s.openWebPanelSub,
+                    style: const TextStyle(fontSize: 12)),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => c.openRouterWebPanel(),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: Container(
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
                     color: VividPalette.cyan.withValues(alpha: 0.16),
                     borderRadius: BorderRadius.circular(12),
                   ),

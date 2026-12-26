@@ -50,7 +50,7 @@ class _VodaControlAppState extends State<VodaControlApp> {
       builder: (context, _) {
         return MaterialApp(
           debugShowCheckedModeBanner: false,
-          title: 'VodaControl',
+          title: 'Router Wizard',
           locale: _controller.locale,
           supportedLocales: const [
             Locale('ar', 'EG'),

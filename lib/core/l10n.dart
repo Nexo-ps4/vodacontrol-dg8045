@@ -8,12 +8,17 @@ class AppStrings {
   String t(String ar, String en) => isAr ? ar : en;
 
   // Brand & Login
-  String get appTitle => 'VodaControl';
+  String get appTitle => 'Router Wizard';
   String get appSubtitle => t(
-      'تحكم كامل في راوتر فودافون ZTE H1601P Wi-Fi 6 و Huawei DG8045',
-      'Unified Vodafone ZTE H1601P Wi-Fi 6 & Huawei DG8045 Control');
-  String get routerModelLabel => t('موديل الراوتر', 'Router Model');
-  String get routerModelAuto => t('تلقائي', 'Auto');
+      'تحكم ذكي وشامل في أكثر من 62 راوتر (ZTE · Huawei · Zyxel · TP-Link · D-Link · Nokia والمزيد)',
+      'Smart Control for 62+ Routers (ZTE · Huawei · Zyxel · TP-Link · D-Link · Nokia & more)');
+  String get routerModelLabel => t('موديل الراوتر (62 موديل)', 'Router Model (62 Models)');
+  String get routerModelAuto => t('اكتشاف تلقائي', 'Auto Detect');
+  String get pickRouterTitle => t('اختر موديل الراوتر', 'Select Router Model');
+  String get searchRouterHint => t('ابحث بالاسم أو الموديل (مثال: H188A, HG630, VMG...)', 'Search brand or model (e.g. H188A, HG630, VMG...)');
+  String get allBrandsLabel => t('الكل', 'All');
+  String get openWebPanelTitle => t('فتح لوحة الراوتر الكاملة داخل التطبيق', 'Open Full Router Web Admin Panel');
+  String get openWebPanelSub => t('تحكم كامل في صفحة الراوتر مباشرة بدون أخطاء شهادة الأمان', 'Access full router web UI directly with SSL bypass');
   String get routerIpLabel => t('عنوان الراوتر (IP)', 'Router IP Address');
   String get usernameLabel => t('اسم المستخدم', 'Username');
   String get passwordLabel => t('كلمة مرور صفحة الراوتر', 'Router Admin Password');

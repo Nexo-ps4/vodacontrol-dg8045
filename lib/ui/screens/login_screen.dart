@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_controller.dart';
 import '../../core/theme.dart';
+import '../../models/router_catalog.dart';
 import '../../models/router_models.dart';
 import '../widgets/vivid_widgets.dart';
 
@@ -56,6 +57,34 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
+  Future<void> _openRouterPicker() async {
+    final chosenId = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _RouterCatalogPickerSheet(
+        controller: widget.controller,
+        selectedId: widget.controller.savedModelId,
+      ),
+    );
+    if (chosenId == null || !mounted) return;
+    await widget.controller.setSelectedModelId(chosenId);
+    final spec = RouterCatalog.byId(chosenId);
+    if (spec != null && mounted) {
+      setState(() {
+        if (_hostCtrl.text.trim().isEmpty ||
+            _hostCtrl.text.trim() == '192.168.1.1' ||
+            _hostCtrl.text.trim() == '192.168.100.1') {
+          _hostCtrl.text = spec.defaultIp;
+        }
+        if (spec.defaultUsernames.isNotEmpty &&
+            !spec.defaultUsernames.contains(_userCtrl.text.trim())) {
+          _userCtrl.text = spec.defaultUsernames.first;
+        }
+      });
+    }
+  }
+
   Future<void> _handleConnect() async {
     final s = widget.controller.strings;
     final host = _hostCtrl.text.trim();
@@ -78,6 +107,7 @@ class _LoginScreenState extends State<LoginScreen> {
         username: user,
         password: pass,
         routerModel: widget.controller.savedRouterModel,
+        modelId: widget.controller.savedModelId,
       ),
     );
     if (err != null && mounted) {
@@ -264,26 +294,86 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                           ),
                           const SizedBox(height: 8),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(16),
+                            onTap: _openRouterPicker,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 14, vertical: 12),
+                              decoration: BoxDecoration(
+                                color: VividPalette.violet.withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: VividPalette.violet.withValues(alpha: 0.45),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.router_rounded,
+                                      color: VividPalette.violet, size: 22),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          c.selectedModelSpec?.fullName ??
+                                              s.routerModelAuto,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w900,
+                                            fontSize: 14,
+                                          ),
+                                        ),
+                                        Text(
+                                          c.selectedModelSpec != null
+                                              ? '${c.selectedModelSpec!.brand} • ${c.selectedModelSpec!.defaultIp}'
+                                              : s.t(
+                                                  'اضغط للاختيار من 62 راوتر (12 شركة)',
+                                                  'Tap to choose from 62 routers (12 brands)',
+                                                ),
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSurface
+                                                .withValues(alpha: 0.65),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  VividBadge(
+                                    label: '${RouterCatalog.all.length}',
+                                    color: VividPalette.cyan,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  const Icon(Icons.expand_more_rounded),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
                           Wrap(
-                            spacing: 8,
+                            spacing: 6,
                             runSpacing: 6,
                             children: [
-                              (RouterModel.auto, s.routerModelAuto, VividPalette.cyan),
-                              (RouterModel.zteH1601p, 'ZTE H1601P', VividPalette.violet),
-                              (RouterModel.huaweiDg8045, 'Huawei DG8045', VividPalette.crimson),
+                              (RouterCatalog.autoId, s.routerModelAuto, VividPalette.cyan),
+                              ('zte_h1601p', 'ZTE H1601P', VividPalette.violet),
+                              ('huawei_dg8045', 'Huawei DG8045', VividPalette.crimson),
                             ].map((entry) {
-                              final (model, label, color) = entry;
-                              final selected = c.savedRouterModel == model;
+                              final (id, label, color) = entry;
+                              final selected = c.savedModelId == id;
                               return ChoiceChip(
                                 label: Text(label),
                                 selected: selected,
                                 selectedColor: color.withValues(alpha: 0.22),
                                 labelStyle: TextStyle(
                                   fontWeight: FontWeight.w800,
-                                  fontSize: 12.5,
+                                  fontSize: 12,
                                   color: selected ? color : null,
                                 ),
-                                onSelected: (_) => c.setRouterModel(model),
+                                onSelected: (_) => c.setSelectedModelId(id),
                               );
                             }).toList(),
                           ),
@@ -300,10 +390,13 @@ class _LoginScreenState extends State<LoginScreen> {
                           ),
                           const SizedBox(height: 14),
 
-                          // Quick username preset chips
+                          // Dynamic quick username preset chips per brand/model
                           Wrap(
                             spacing: 8,
-                            children: ['vodafone', 'admin'].map((preset) {
+                            runSpacing: 6,
+                            children: (c.selectedModelSpec?.defaultUsernames ??
+                                    const ['vodafone', 'admin', 'user'])
+                                .map((preset) {
                               final selected = _userCtrl.text.trim() == preset;
                               return ChoiceChip(
                                 label: Text(preset),
@@ -537,3 +630,229 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 }
+
+class _RouterCatalogPickerSheet extends StatefulWidget {
+  final AppController controller;
+  final String selectedId;
+
+  const _RouterCatalogPickerSheet({
+    required this.controller,
+    required this.selectedId,
+  });
+
+  @override
+  State<_RouterCatalogPickerSheet> createState() =>
+      _RouterCatalogPickerSheetState();
+}
+
+class _RouterCatalogPickerSheetState extends State<_RouterCatalogPickerSheet> {
+  final _searchCtrl = TextEditingController();
+  String? _selectedBrand;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.controller.strings;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final items = RouterCatalog.filter(
+      brand: _selectedBrand,
+      query: _searchCtrl.text,
+    );
+
+    return Container(
+      height: MediaQuery.of(context).size.height * 0.84,
+      decoration: BoxDecoration(
+        color: isDark ? VividPalette.darkCard : Colors.white,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        border: Border.all(color: VividPalette.violet.withValues(alpha: 0.35)),
+      ),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        12,
+        16,
+        16 + MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(
+            child: Container(
+              width: 44,
+              height: 4.5,
+              decoration: BoxDecoration(
+                color: Colors.grey.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              const Icon(Icons.router_rounded, color: VividPalette.violet),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '${s.pickRouterTitle} (${RouterCatalog.all.length})',
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w900, fontSize: 16.5),
+                ),
+              ),
+              IconButton(
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _searchCtrl,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              hintText: s.searchRouterHint,
+              prefixIcon:
+                  const Icon(Icons.search_rounded, color: VividPalette.cyan),
+              suffixIcon: _searchCtrl.text.isNotEmpty
+                  ? IconButton(
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() {});
+                      },
+                      icon: const Icon(Icons.close_rounded),
+                    )
+                  : null,
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 38,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 6),
+                  child: ChoiceChip(
+                    label: Text('${s.allBrandsLabel} (${RouterCatalog.all.length})'),
+                    selected: _selectedBrand == null,
+                    selectedColor: VividPalette.cyan.withValues(alpha: 0.24),
+                    onSelected: (_) => setState(() => _selectedBrand = null),
+                  ),
+                ),
+                ...RouterCatalog.brands.map((brand) {
+                  final sel = _selectedBrand == brand;
+                  return Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 6),
+                    child: ChoiceChip(
+                      label: Text(brand),
+                      selected: sel,
+                      selectedColor: VividPalette.violet.withValues(alpha: 0.24),
+                      onSelected: (_) =>
+                          setState(() => _selectedBrand = sel ? null : brand),
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: ListView.separated(
+              itemCount: items.length + 1,
+              separatorBuilder: (_, _) => const Divider(height: 1),
+              itemBuilder: (ctx, index) {
+                if (index == 0) {
+                  final sel = widget.selectedId == RouterCatalog.autoId;
+                  return ListTile(
+                    leading: const Icon(Icons.auto_awesome_rounded,
+                        color: VividPalette.cyan),
+                    title: Text(
+                      s.routerModelAuto,
+                      style: const TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                    subtitle: Text(
+                      s.t(
+                        'اكتشاف تلقائي لراوترات ZTE و Huawei وغيرها',
+                        'Automatically detects ZTE, Huawei & supported gateways',
+                      ),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    trailing: sel
+                        ? const Icon(Icons.check_circle_rounded,
+                            color: VividPalette.emerald)
+                        : null,
+                    onTap: () => Navigator.pop(ctx, RouterCatalog.autoId),
+                  );
+                }
+                final m = items[index - 1];
+                final sel = widget.selectedId == m.id;
+                return ListTile(
+                  leading: Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: (m.isNativeFullDriver
+                              ? VividPalette.emerald
+                              : VividPalette.violet)
+                          .withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Icon(
+                      m.isFiberOnt ? Icons.hub_rounded : Icons.router_rounded,
+                      size: 20,
+                      color: m.isNativeFullDriver
+                          ? VividPalette.emerald
+                          : VividPalette.violet,
+                    ),
+                  ),
+                  title: Text(
+                    m.fullName,
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w800, fontSize: 13.5),
+                  ),
+                  subtitle: Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        m.defaultIp,
+                        textDirection: TextDirection.ltr,
+                        style: const TextStyle(
+                            fontSize: 11, color: VividPalette.cyan),
+                      ),
+                      if (m.has5Ghz)
+                        const Text(
+                          '• 5GHz',
+                          style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: VividPalette.emerald),
+                        ),
+                      if (m.isFiberOnt)
+                        const Text(
+                          '• Fiber ONT',
+                          style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: VividPalette.amber),
+                        ),
+                    ],
+                  ),
+                  trailing: sel
+                      ? const Icon(Icons.check_circle_rounded,
+                          color: VividPalette.emerald)
+                      : const Icon(Icons.chevron_right_rounded, size: 18),
+                  onTap: () => Navigator.pop(ctx, m.id),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+

@@ -859,5 +859,147 @@ void main() {
             .having((e) => e.waitSeconds, 'waitSeconds', 60)),
       );
     });
+
+    test(
+        'ZTE H188A (V2.1.1P9N3_VDF) dynamic menuView/Lua discovery reads Wi-Fi & devices without SessionTimeout',
+        () async {
+      final h188Server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => h188Server.close(force: true));
+      final h188Url = 'http://127.0.0.1:${h188Server.port}';
+      var h188LoggedIn = false;
+      var updatedSsid = 'Vodafone_H188A_2.4G';
+
+      h188Server.listen((HttpRequest req) async {
+        final type = req.uri.queryParameters['_type'] ?? '';
+        final tag = req.uri.queryParameters['_tag'] ?? '';
+        final body = await utf8.decoder.bind(req).join();
+        final form = Uri.splitQueryString(body);
+        void send(String text) {
+          req.response.statusCode = 200;
+          req.response.write(text);
+          req.response.close();
+        }
+
+        if (req.uri.path == '/' && type.isEmpty) {
+          send(h188LoggedIn
+              ? '<html><script>var _sessionTOKEN="h188tok"; var menuTree={"wlanConfig":{},"localNetStatus":{}};</script></html>'
+              : '<html><input id="Frm_Username"/>ZXHN H188A</html>');
+          return;
+        }
+        if (type == 'loginData' && tag == 'login_entry') {
+          if (req.method == 'GET') {
+            send('{"lockingTime":0,"sess_token":"h188tok"}');
+          } else {
+            h188LoggedIn = true;
+            req.response.headers.add('Set-Cookie', 'SID=h188sid; Path=/');
+            send('{"login_need_refresh":1,"sess_token":"h188tok"}');
+          }
+          return;
+        }
+        if (type == 'loginData' && tag == 'login_token') {
+          send('<ajax_response_xml_root>88991122</ajax_response_xml_root>');
+          return;
+        }
+        if (type == 'menuView') {
+          if (tag == 'wlanBasic') {
+            // Simulate H188A where WLAN settings live under `wlanConfig` instead of `wlanBasic`
+            send('<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>');
+            return;
+          }
+          if (tag == 'wlanConfig') {
+            send('''<script>
+              var a = "/?_type=menuData&_tag=wlan_wlanbasiconoff_lua.lua";
+              var b = "/?_type=menuData&_tag=wlan_wlanssidconf_lua.lua";
+              var c = "/?_type=menuData&_tag=wlan_wlanbasicadconf_lua.lua";
+            </script>''');
+            return;
+          }
+          if (tag == 'localNetStatus') {
+            send('''<script>
+              var w = "/?_type=menuData&_tag=accessdev_ssiddev_lua.lua";
+              var l = "/?_type=menuData&_tag=accessdev_landevs_lua.lua";
+            </script>''');
+            return;
+          }
+          send('<html></html>');
+          return;
+        }
+        if (type == 'menuData') {
+          switch (tag) {
+            case 'devmgr_statusmgr_lua.lua':
+              send('''<ajax_response_xml_root><OBJ_DEVINFO_ID><Instance>
+                <ParaName>ModelName</ParaName><ParaValue>H188A</ParaValue>
+                <ParaName>SoftwareVer</ParaName><ParaValue>V2.1.1P9N3_VDF</ParaValue>
+              </Instance></OBJ_DEVINFO_ID></ajax_response_xml_root>''');
+              return;
+            case 'wlan_wlanbasiconoff_lua.lua':
+              send('''<ajax_response_xml_root><OBJ_WLANCONFIGDRV_ID>
+                <Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.RD1</ParaValue><ParaName>Band</ParaName><ParaValue>2.4GHz</ParaValue><ParaName>RadioStatus</ParaName><ParaValue>1</ParaValue></Instance>
+                <Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.RD2</ParaValue><ParaName>Band</ParaName><ParaValue>5GHz</ParaValue><ParaName>RadioStatus</ParaName><ParaValue>1</ParaValue></Instance>
+              </OBJ_WLANCONFIGDRV_ID></ajax_response_xml_root>''');
+              return;
+            case 'wlan_wlanssidconf_lua.lua':
+              if (req.method == 'POST') {
+                updatedSsid = form['ESSID'] ?? updatedSsid;
+                send('<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              send('''<ajax_response_xml_root><OBJ_WLANAP_ID>
+                <Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP1</ParaValue><ParaName>Enable</ParaName><ParaValue>1</ParaValue><ParaName>ESSID</ParaName><ParaValue>$updatedSsid</ParaValue></Instance>
+                <Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP5</ParaValue><ParaName>Enable</ParaName><ParaValue>1</ParaValue><ParaName>ESSID</ParaName><ParaValue>Vodafone_H188A_5G</ParaValue></Instance>
+              </OBJ_WLANAP_ID><OBJ_WLANPSK_ID>
+                <Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP1.PSK1</ParaValue><ParaName>KeyPassphrase</ParaName><ParaValue>Pass12345</ParaValue></Instance>
+                <Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP5.PSK1</ParaValue><ParaName>KeyPassphrase</ParaName><ParaValue>Pass12345</ParaValue></Instance>
+              </OBJ_WLANPSK_ID></ajax_response_xml_root>''');
+              return;
+            case 'wlan_wlanbasicadconf_lua.lua':
+              send('''<ajax_response_xml_root><OBJ_WLANSETTING_ID>
+                <Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.RD1</ParaValue><ParaName>Band</ParaName><ParaValue>2.4GHz</ParaValue><ParaName>AutoChannelEnabled</ParaName><ParaValue>1</ParaValue><ParaName>TxPower</ParaName><ParaValue>100%</ParaValue></Instance>
+              </OBJ_WLANSETTING_ID></ajax_response_xml_root>''');
+              return;
+            case 'accessdev_ssiddev_lua.lua':
+              send('''<ajax_response_xml_root><OBJ_ACCESSDEV_ID>
+                <Instance><ParaName>MACAddress</ParaName><ParaValue>AA:11:22:33:44:55</ParaValue><ParaName>IPAddress</ParaName><ParaValue>192.168.1.12</ParaValue><ParaName>HostName</ParaName><ParaValue>Sherif-Phone</ParaValue><ParaName>AliasName</ParaName><ParaValue>SSID5</ParaValue></Instance>
+              </OBJ_ACCESSDEV_ID></ajax_response_xml_root>''');
+              return;
+            case 'accessdev_landevs_lua.lua':
+              send('''<ajax_response_xml_root><OBJ_ACCESSDEV_ID>
+                <Instance><ParaName>MACAddress</ParaName><ParaValue>BB:22:33:44:55:66</ParaValue><ParaName>IPAddress</ParaName><ParaValue>192.168.1.25</ParaValue><ParaName>HostName</ParaName><ParaValue>Desktop-PC</ParaValue><ParaName>Port</ParaName><ParaValue>LAN1</ParaValue></Instance>
+              </OBJ_ACCESSDEV_ID></ajax_response_xml_root>''');
+              return;
+            default:
+              send('<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>');
+              return;
+          }
+        }
+        send('');
+      });
+
+      final client = ZteH1601pClient(useNativeTransport: false);
+      addTearDown(client.dispose);
+      await client.login(RouterCredentials(
+        host: h188Url,
+        username: 'vodafone',
+        password: 'secret',
+      ));
+      final snap = await client.fetchAll();
+      expect(snap.info.model, 'ZTE H188A');
+      expect(snap.info.softwareVersion, 'V2.1.1P9N3_VDF');
+      expect(snap.wifiNetworks.length, 2);
+      expect(snap.wifiNetworks.first.ssid, 'Vodafone_H188A_2.4G');
+      expect(snap.devices.length, 2);
+      expect(snap.devices.any((d) => d.hostname == 'Sherif-Phone' && d.band == '5'), isTrue);
+      expect(snap.devices.any((d) => d.hostname == 'Desktop-PC' && d.band == 'lan'), isTrue);
+
+      // Writing SSID must automatically use the discovered `wlanConfig` + `wlan_wlanssidconf_lua.lua`
+      await client.updateWifiSsid(
+        id: 'DEV.WIFI.AP1',
+        ssid: 'H188A_NewName',
+        hidden: false,
+        security: 'WPAand11i',
+        isolate: false,
+      );
+      expect(updatedSsid, 'H188A_NewName');
+    });
   });
 }

@@ -11,7 +11,7 @@ class AboutScreen extends StatelessWidget {
 
   const AboutScreen({super.key, required this.controller});
 
-  static const String appVersion = 'v3.2.1';
+  static const String appVersion = 'v3.2.2';
   static const String telegramHandle = '@Maroon8';
   static const String telegramUrl = 'https://t.me/Maroon8';
   static const String githubUrl = 'https://github.com/Nexo-ps4/vodacontrol-dg8045';

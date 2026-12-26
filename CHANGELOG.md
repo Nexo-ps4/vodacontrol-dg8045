@@ -8,6 +8,22 @@ All notable changes and official releases for **Router Wizard** (formerly VodaCo
 
 ---
 
+## [v3.2.2] — 2026-12-26 — ZTE H188A (V2.1.1P9N3_VDF) Wi-Fi & Devices Auto-Discovery
+
+### العربية
+- **إصلاح ظهور الأجهزة المتصلة وإعدادات الواي فاي وحفظ التعديلات على راوتر ZTE H188A (`V2.1.1P9N3_VDF` وباقي إصدارات H188A/H288A):**
+  - **محرك اكتشاف تلقائي لملفات Lua (`Dynamic menuView/Lua Discovery`):** يقرأ التطبيق أسماء صفحات الـ `menuView` وملفات الـ `.lua` المعلنة فعلياً داخل راوترك (مثل `accessdev_ssiddev_lua.lua`، `accessdev_homepage_lua.lua`، `wlan_wlanssidconf_lua.lua`، `wlanConfig`) ويستخدمها تلقائياً في القراءة وحفظ التغييرات دون ظهور خطأ `SessionTimeout`.
+  - **تحديث قراءة الأجهزة المتصلة:** دعم كامل لهياكل XML الخاصة بـ H188A/H288A (`OBJ_ACCESSDEV_ID` و`OBJ_WLAN_AD_ID`) مع تمييز تلقائي لأجهزة `2.4 GHz` و `5 GHz` و `LAN` وجلب الأجهزة قبل فحوصات الجدار الناري/QoS الاختيارية.
+  - **إصلاح عرض `nullM PHY`** في بطاقة تحديد السرعة بالشاشة الرئيسية لتظهر «السرعة الكاملة» بشكل نظيف.
+
+### English
+- **Fixed Missing Connected Devices, Wi-Fi Settings & `SessionTimeout` on ZTE H188A (`V2.1.1P9N3_VDF` & H288A):**
+  - **Dynamic `menuView` → `.lua` Discovery Engine:** Inspects the router's own shell menu tree and `menuView` HTML to discover the exact advertised Lua endpoints (`accessdev_ssiddev_lua.lua`, `accessdev_homepage_lua.lua`, `wlan_wlanssidconf_lua.lua`, `wlanConfig`, etc.) and reuses them for both reads and writes without triggering `SessionTimeout`.
+  - **Universal ZTE Device Parser:** Parses `OBJ_ACCESSDEV_ID`, `OBJ_WLAN_AD_ID`, and generic MAC-bearing `<Instance>` blocks with automatic 2.4G / 5G / LAN classification, fetched before optional firewall/QoS probes.
+  - **Fixed `nullM PHY` label** on the Dashboard Quick Action tile.
+
+---
+
 ## [v3.2.1] — 2026-12-26 — ZTE H188A Instant Connect & Anti-Hang Fix
 
 ### العربية

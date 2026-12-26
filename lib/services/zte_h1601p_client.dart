@@ -44,6 +44,16 @@ class ZteH1601pClient implements RouterClient {
   String _lastWanInstId = '';
   String _lastWanUplink = '1';
 
+  // Dynamic menuView -> menuData tag discovery (supports H1601P, H188A V2/V2.1/V6, H288A, F670L, etc.)
+  final Set<String> _discoveredMenuViews = {};
+  final Map<String, List<String>> _viewDataTags = {};
+  String _wlanOnOffView = 'wlanBasic';
+  String _wlanOnOffTag = 'wlan_wlanbasiconoff_lua.lua';
+  String _wlanSsidView = 'wlanBasic';
+  String _wlanSsidTag = 'wlan_wlansssidconf_lua.lua';
+  String _wlanRfView = 'wlanBasic';
+  String _wlanRfTag = 'wlan_wlanbasicadconf_lua.lua';
+
   ZteH1601pClient({
     this.timeout = const Duration(seconds: 9),
     bool? useNativeTransport,
@@ -240,7 +250,56 @@ class ZteH1601pClient implements RouterClient {
     return List.generate(6, (i) => hex.substring(i * 2, i * 2 + 2)).join(':');
   }
 
-  // ─────────────────────────── Shell crypto detection ───────────────────────────
+  // ─────────────────────────── Shell crypto & menu discovery ───────────────────────────
+
+  /// Extracts every `menuData` `.lua` tag advertised by a ZTE `menuView` HTML response.
+  static List<String> extractAdvertisedLuaTags(String html) {
+    final found = <String>{};
+    // Pattern 1: _type=menuData&_tag=foo_lua.lua (including HTML-escaped &amp; or JS-escaped \/)
+    final re1 = RegExp(
+      r'_type=menuData(?:&amp;|&)_tag=([A-Za-z0-9_.\-]+\.lua)',
+      caseSensitive: false,
+    );
+    for (final m in re1.allMatches(html)) {
+      final tag = m.group(1)!.trim();
+      if (tag.isNotEmpty) found.add(tag);
+    }
+    // Pattern 2: quoted *_lua.lua or *_m.lua identifiers in ZTE template JS
+    final re2 = RegExp(
+      r'''["']([A-Za-z0-9_]+(?:_lua|_m)\.lua)["']''',
+      caseSensitive: false,
+    );
+    for (final m in re2.allMatches(html)) {
+      final tag = m.group(1)!.trim();
+      if (tag.isNotEmpty) found.add(tag);
+    }
+    return found.toList();
+  }
+
+  /// Extracts candidate `menuView` tag IDs from ZTE shell HTML / `menuTreeObj` JS.
+  static Set<String> extractMenuViewIds(String html) {
+    final found = <String>{};
+    // Pattern 1: explicit _type=menuView&_tag=XYZ
+    final re1 = RegExp(
+      r'_type=menuView(?:&amp;|&)_tag=([A-Za-z0-9_]+)',
+      caseSensitive: false,
+    );
+    for (final m in re1.allMatches(html)) {
+      found.add(m.group(1)!.trim());
+    }
+    // Pattern 2: menuTreeObj keys like "wlanBasic":{ or id:"wlanConfig"
+    final re2 = RegExp(
+      r'''["']((?:wlan|wifi|localNet|lan|access|home|parent|qos|ethWan|dslWan)[A-Za-z0-9_]*)["']\s*[:,\}]''',
+      caseSensitive: false,
+    );
+    for (final m in re2.allMatches(html)) {
+      final id = m.group(1)!.trim();
+      if (id.length >= 4 && id.length <= 36 && !id.endsWith('.lua')) {
+        found.add(id);
+      }
+    }
+    return found;
+  }
 
   void _inspectShellHtml(String html) {
     final tk = extractTokensFromText(html);
@@ -249,6 +308,14 @@ class ZteH1601pClient implements RouterClient {
     }
     if (tk.tmpToken != null && tk.tmpToken!.isNotEmpty) {
       _sessionTmpToken = tk.tmpToken!;
+    }
+
+    // Collect any menuView tags advertised in shell / menuTree HTML
+    if (html.contains('menuView') ||
+        html.contains('menuTree') ||
+        html.contains('wlanBasic') ||
+        html.contains('localNetStatus')) {
+      _discoveredMenuViews.addAll(extractMenuViewIds(html));
     }
 
     // Extract RSA SPKI public key if embedded
@@ -1081,7 +1148,274 @@ class ZteH1601pClient implements RouterClient {
       customTimeout: customTimeout,
     );
     _inspectShellHtml(resp.body);
+    final advertised = extractAdvertisedLuaTags(resp.body);
+    if (advertised.isNotEmpty) {
+      _viewDataTags[viewTag] = advertised;
+    }
     return resp.body;
+  }
+
+  /// Fetches a `menuData` tag directly assuming its parent `menuView` was just primed.
+  Future<String?> _fetchDirectData(
+    String dataTag, {
+    String extraQuery = '',
+    Duration customTimeout = const Duration(seconds: 6),
+  }) async {
+    try {
+      final resp = await _rawRequest(
+        'GET',
+        '/?_type=menuData&_tag=$dataTag$extraQuery&_=${_ts()}',
+        customTimeout: customTimeout,
+      );
+      if (resp.status >= 300 && resp.status < 400) return null;
+      if (resp.body.isEmpty || isSessionTimeout(resp.body)) return null;
+      _inspectShellHtml(resp.body);
+      return resp.body;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _ensureMenuTreeDiscovered() async {
+    if (_discoveredMenuViews.isNotEmpty) return;
+    try {
+      final resp = await _rawRequest(
+        'GET',
+        '/?_type=menuTree&_=${_ts()}',
+        customTimeout: const Duration(seconds: 4),
+      );
+      if (resp.status == 200 && resp.body.isNotEmpty) {
+        _discoveredMenuViews.addAll(extractMenuViewIds(resp.body));
+      }
+    } catch (_) {}
+  }
+
+  /// Dynamically discovers and fetches Wi-Fi On/Off, SSID, and RF XML payloads
+  /// across ZTE V9+ variants (H1601P, H188A V2/V2.1/V6, H288A, F670L, etc.).
+  Future<({String onoffXml, String ssidXml, String rfXml})>
+      _fetchWifiBundle() async {
+    String? onoffXml;
+    String? ssidXml;
+    String? rfXml;
+
+    Future<void> probeView(String viewTag) async {
+      String viewHtml = '';
+      try {
+        viewHtml = await _primeView(
+          viewTag,
+          customTimeout: const Duration(seconds: 5),
+        );
+      } catch (_) {
+        return;
+      }
+      if (isSessionTimeout(viewHtml)) return;
+
+      final advertised = extractAdvertisedLuaTags(viewHtml);
+      final tagsToTry = <String>[
+        ...advertised,
+        if (advertised.isEmpty || viewTag == 'wlanBasic') ...[
+          'wlan_wlanbasiconoff_lua.lua',
+          'wlan_wlansssidconf_lua.lua',
+          'wlan_wlanssidconf_lua.lua',
+          'wlan_wlanbasicadconf_lua.lua',
+          'wlan_basic_lua.lua',
+        ],
+      ];
+      final tried = <String>{};
+
+      for (final tag in tagsToTry) {
+        if (!tried.add(tag)) continue;
+        final lowTag = tag.toLowerCase();
+        // Skip clearly unrelated tags if advertised list is large
+        if (advertised.isNotEmpty &&
+            !lowTag.contains('wlan') &&
+            !lowTag.contains('wifi') &&
+            !lowTag.contains('ssid') &&
+            !lowTag.contains('radio') &&
+            !lowTag.contains('band')) {
+          continue;
+        }
+        final xml = await _fetchDirectData(tag);
+        if (xml == null || xml.isEmpty) continue;
+
+        final hasOnOff = xml.contains('OBJ_WLANCONFIGDRV_ID') ||
+            xml.contains('OBJ_WLANRADIO_ID') ||
+            xml.contains('<ParaName>RadioStatus</ParaName>');
+        final hasSsid = xml.contains('OBJ_WLANAP_ID') ||
+            xml.contains('OBJ_WLANPSK_ID') ||
+            xml.contains('<ParaName>ESSID</ParaName>');
+        final hasRf = xml.contains('OBJ_WLANSETTING_ID') ||
+            xml.contains('<ParaName>AutoChannelEnabled</ParaName>') ||
+            xml.contains('<ParaName>TxPower</ParaName>');
+
+        if (hasOnOff && onoffXml == null) {
+          onoffXml = xml;
+          _wlanOnOffView = viewTag;
+          _wlanOnOffTag = tag;
+        }
+        if (hasSsid && ssidXml == null) {
+          ssidXml = xml;
+          _wlanSsidView = viewTag;
+          _wlanSsidTag = tag;
+        }
+        if (hasRf && rfXml == null) {
+          rfXml = xml;
+          _wlanRfView = viewTag;
+          _wlanRfTag = tag;
+        }
+      }
+    }
+
+    // 1. Always try standard `wlanBasic` first
+    await probeView('wlanBasic');
+
+    // 2. If SSID or RF still missing (e.g. Vodafone H188A V2.1 split menus),
+    // discover menuTree and try additional WLAN views.
+    if (ssidXml == null || rfXml == null || onoffXml == null) {
+      await _ensureMenuTreeDiscovered();
+      final extraViews = <String>{
+        ..._discoveredMenuViews.where((v) {
+          final l = v.toLowerCase();
+          return l.contains('wlan') || l.contains('wifi') || l.contains('ssid');
+        }),
+        'wlanConfig',
+        'wlanBasicConf',
+        'wlanSSID',
+        'wlanSsidConf',
+        'wlanOnOff',
+        'wlanBasicAd',
+        'wlanAdvanced',
+      }..remove('wlanBasic');
+
+      for (final v in extraViews) {
+        if (ssidXml != null && rfXml != null && onoffXml != null) break;
+        await probeView(v);
+      }
+    }
+
+    _recordLog(
+      'DISCOVER',
+      'wifi',
+      200,
+      'onoff=$_wlanOnOffView/$_wlanOnOffTag(${onoffXml != null}) '
+      'ssid=$_wlanSsidView/$_wlanSsidTag(${ssidXml != null}) '
+      'rf=$_wlanRfView/$_wlanRfTag(${rfXml != null}) '
+      'views=${_discoveredMenuViews.take(8).join(",")}',
+    );
+
+    return (
+      onoffXml: onoffXml ?? '',
+      ssidXml: ssidXml ?? '',
+      rfXml: rfXml ?? '',
+    );
+  }
+
+  /// Dynamically discovers and fetches LAN + Wireless connected devices across
+  /// ZTE H1601P (`wlan_client_stat_lua.lua`), ZTE H188A / H288A / H6745
+  /// (`accessdev_ssiddev_lua.lua`, `accessdev_landevs_lua.lua`, `accessdev_homepage_lua.lua`).
+  Future<List<({String tag, String xml})>> _fetchDevicesBundle() async {
+    final payloads = <({String tag, String xml})>[];
+    final seenTags = <String>{};
+
+    Future<void> probeDeviceView(
+      String viewTag,
+      List<String> fallbackTags,
+    ) async {
+      String viewHtml = '';
+      try {
+        viewHtml = await _primeView(
+          viewTag,
+          customTimeout: const Duration(seconds: 5),
+        );
+      } catch (_) {
+        return;
+      }
+      if (isSessionTimeout(viewHtml)) return;
+
+      final advertised = extractAdvertisedLuaTags(viewHtml);
+      final tags = <String>[
+        ...advertised,
+        ...fallbackTags,
+      ];
+
+      for (final tag in tags) {
+        if (!seenTags.add('$viewTag:$tag')) continue;
+        final low = tag.toLowerCase();
+        if (advertised.contains(tag) &&
+            !low.contains('dev') &&
+            !low.contains('client') &&
+            !low.contains('wlan') &&
+            !low.contains('lan') &&
+            !low.contains('home') &&
+            !low.contains('assoc') &&
+            !low.contains('dhcp') &&
+            !low.contains('host')) {
+          continue;
+        }
+        final xml = await _fetchDirectData(tag);
+        if (xml != null &&
+            xml.isNotEmpty &&
+            (xml.contains('MACAddress') ||
+                xml.contains('MacAddress') ||
+                xml.contains('OBJ_ACCESSDEV_ID') ||
+                xml.contains('OBJ_WLAN_AD_ID') ||
+                xml.contains('<Instance>'))) {
+          payloads.add((tag: tag, xml: xml));
+        }
+      }
+    }
+
+    // 1. Primary view: `localNetStatus` (works on H1601P, H188A, H288A, H6745)
+    await probeDeviceView('localNetStatus', const [
+      'accessdev_ssiddev_lua.lua',
+      'wlan_client_stat_lua.lua',
+      'accessdev_landevs_lua.lua',
+    ]);
+
+    // 2. If nothing with MACs found yet, try `homePage` & discovered status views
+    final hasAnyMac = payloads.any(
+      (p) => p.xml.contains('MACAddress') || p.xml.contains('MacAddress'),
+    );
+    if (!hasAnyMac) {
+      await _ensureMenuTreeDiscovered();
+      await probeDeviceView('homePage', const [
+        'accessdev_homepage_lua.lua',
+        'home_assocdevices_lua.lua',
+      ]);
+      final extraDevViews = <String>{
+        ..._discoveredMenuViews.where((v) {
+          final l = v.toLowerCase();
+          return l.contains('localnet') ||
+              l.contains('accessdev') ||
+              l.contains('lanstatus') ||
+              l.contains('wlanstatus') ||
+              l.contains('home');
+        }),
+        'lanStatus',
+        'wlanStatus',
+      }..removeAll({'localNetStatus', 'homePage'});
+
+      for (final v in extraDevViews) {
+        if (payloads.any((p) =>
+            p.xml.contains('MACAddress') || p.xml.contains('MacAddress'))) {
+          break;
+        }
+        await probeDeviceView(v, const [
+          'accessdev_ssiddev_lua.lua',
+          'accessdev_landevs_lua.lua',
+          'wlan_client_stat_lua.lua',
+        ]);
+      }
+    }
+
+    _recordLog(
+      'DISCOVER',
+      'devices',
+      200,
+      'payloads=${payloads.map((e) => e.tag).join(",")} '
+      'localNetTags=${(_viewDataTags['localNetStatus'] ?? const []).join(",")}',
+    );
+    return payloads;
   }
 
   Future<String> _getMenuData(
@@ -1252,23 +1586,23 @@ class ZteH1601pClient implements RouterClient {
     }
     final wan = _parseWanInfo(wanXml ?? '');
 
-    // 4. Wi-Fi Radio ON/OFF, SSIDs, and RF/Speed configs
-    final onoffXml = await _safeGet('wlanBasic', 'wlan_wlanbasiconoff_lua.lua');
-    final ssidXml = await _safeGet('wlanBasic', 'wlan_wlansssidconf_lua.lua');
-    final rfXml = await _safeGet('wlanBasic', 'wlan_wlanbasicadconf_lua.lua');
-
-    final parsedOnOff = _parseOnOff(onoffXml ?? '');
+    // 4. Wi-Fi Radio ON/OFF, SSIDs, and RF/Speed configs (dynamic discovery for H188A & H1601P)
+    final wifiBundle = await _fetchWifiBundle();
+    final parsedOnOff = _parseOnOff(wifiBundle.onoffXml);
     _lastOnOff = parsedOnOff;
     _lastRadios = parsedOnOff.radios;
 
-    final rfList = _parseRfConfigs(rfXml ?? '');
+    final rfList = _parseRfConfigs(wifiBundle.rfXml);
     _lastRfConfigs = rfList;
 
-    final ssidData = await _parseWifiNetworks(ssidXml ?? '', rfList);
+    final ssidData = await _parseWifiNetworks(wifiBundle.ssidXml, rfList);
     _lastSsids = ssidData.raw;
     final wifiNetworks = ssidData.configs;
 
-    // 5. Blocked devices, Parental Controls, URL Filter & per-band MAC locks
+    // 5. Connected Devices (fetched BEFORE optional firewall/QoS probes so H188A session stays clean)
+    final devicePayloads = await _fetchDevicesBundle();
+
+    // 6. Blocked devices, Parental Controls, URL Filter & per-band MAC locks
     final parentXml =
         await _safeGet('parentCtrl', 'firewall_parentctrl_lua.lua');
     final urlFilterXml =
@@ -1279,14 +1613,8 @@ class ZteH1601pClient implements RouterClient {
     final parentalControls =
         _parseParentalControls(parentXml ?? '', urlFilterXml ?? '');
 
-    // 6. Connected Devices (Wired LAN + Wireless 2.4G / 5G)
-    final lanXml =
-        await _safeGet('localNetStatus', 'accessdev_landevs_lua.lua');
-    final wlanClientXml =
-        await _safeGet('localNetStatus', 'wlan_client_stat_lua.lua');
-    final devices = _parseDevices(
-      lanXml ?? '',
-      wlanClientXml ?? '',
+    final devices = _parseDevicesFromPayloads(
+      devicePayloads,
       accessState.blockedMacs,
       accessState.bandPrefs,
     );
@@ -1586,55 +1914,126 @@ class ZteH1601pClient implements RouterClient {
     return (configs: configs, raw: raws);
   }
 
-  List<ConnectedDevice> _parseDevices(
-    String lanXml,
-    String wlanXml,
+  List<ConnectedDevice> _parseDevicesFromPayloads(
+    List<({String tag, String xml})> payloads,
     Set<String> blockedMacs,
     Map<String, DeviceBandPreference> bandPrefs,
   ) {
     final byMac = <String, ConnectedDevice>{};
 
-    // 1. Wireless clients (richer metadata: band, RSSI, SSID)
-    final wlanClients = parseXmlObject(wlanXml, 'OBJ_WLAN_AD_ID');
-    for (final m in wlanClients) {
-      final mac = normalizeMac(m['MACAddress'] ?? '');
-      if (mac.isEmpty) continue;
-      final alias = (m['AliasName'] ?? m['_InstID'] ?? '').toUpperCase();
-      final apNum = _extractApNumber(alias, 1);
-      final band = apNum >= 5 ? '5' : '2.4';
-      final name = (m['HostName'] ?? '').trim();
-      final txBytes = int.tryParse(m['TXBytes'] ?? m['TxBytes'] ?? '');
-      final rxBytes = int.tryParse(m['RXBytes'] ?? m['RxBytes'] ?? '');
-      byMac[mac] = ConnectedDevice(
-        mac: mac,
-        ip: m['IPAddress'] ?? '',
-        hostname: name.isEmpty ? mac : name,
-        online: true,
-        blocked: blockedMacs.contains(mac),
-        band: band,
-        rssiDbm: m['RSSI'] != null ? int.tryParse(m['RSSI']!) : null,
-        bandPreference: bandPrefs[mac] ?? DeviceBandPreference.auto,
-        // From the router AP perspective: TXBytes = sent TO client (download), RXBytes = received FROM client (upload)
-        downloadBytes: txBytes,
-        uploadBytes: rxBytes,
-      );
-    }
+    // Process wireless-specific payloads first so they populate richer band/RSSI/byte stats
+    final ordered = [...payloads]..sort((a, b) {
+        int rank(String t) {
+          final l = t.toLowerCase();
+          if (l.contains('wlan_client') || l.contains('ssiddev')) return 0;
+          if (l.contains('homepage') || l.contains('assoc')) return 1;
+          return 2;
+        }
+        return rank(a.tag).compareTo(rank(b.tag));
+      });
 
-    // 2. Wired LAN clients
-    final lanClients = parseXmlObject(lanXml, 'OBJ_ACCESSDEV_ID');
-    for (final m in lanClients) {
-      final mac = normalizeMac(m['MACAddress'] ?? '');
-      if (mac.isEmpty || byMac.containsKey(mac)) continue;
-      final name = (m['HostName'] ?? '').trim();
-      byMac[mac] = ConnectedDevice(
-        mac: mac,
-        ip: m['IPAddress'] ?? '',
-        hostname: name.isEmpty ? mac : name,
-        online: true,
-        blocked: blockedMacs.contains(mac),
-        band: 'lan',
-        bandPreference: bandPrefs[mac] ?? DeviceBandPreference.auto,
-      );
+    for (final entry in ordered) {
+      final tagLow = entry.tag.toLowerCase();
+      final isWlanTag = tagLow.contains('wlan') ||
+          tagLow.contains('ssiddev') ||
+          tagLow.contains('wifi');
+
+      final wlanObjs = parseXmlObject(entry.xml, 'OBJ_WLAN_AD_ID');
+      final accessObjs = parseXmlObject(entry.xml, 'OBJ_ACCESSDEV_ID');
+      final genericObjs = (wlanObjs.isEmpty && accessObjs.isEmpty)
+          ? parseXmlInstances(entry.xml)
+          : const <Map<String, String>>[];
+
+      void absorb(List<Map<String, String>> list, {required bool defaultWlan}) {
+        for (final m in list) {
+          final rawMac = m['MACAddress'] ??
+              m['MacAddress'] ??
+              m['MacAddr'] ??
+              m['PhysAddress'] ??
+              '';
+          final mac = normalizeMac(rawMac);
+          if (mac.isEmpty || !mac.contains(':')) continue;
+
+          final alias = (m['AliasName'] ??
+                  m['Interface'] ??
+                  m['InterfaceType'] ??
+                  m['Port'] ??
+                  m['SSID'] ??
+                  m['_InstID'] ??
+                  '')
+              .toUpperCase();
+          final bandHint = (m['Band'] ?? m['Frequency'] ?? '').toUpperCase();
+          final ifaceLow =
+              '${m['InterfaceType'] ?? ''} ${m['Interface'] ?? ''} ${m['AliasName'] ?? ''} ${m['Port'] ?? ''}'
+                  .toLowerCase();
+
+          String band;
+          final apNum = _extractApNumber(alias, 0);
+          if (bandHint.contains('5') ||
+              alias.contains('5G') ||
+              alias.contains('RD2') ||
+              apNum >= 5) {
+            band = '5';
+          } else if (defaultWlan ||
+              isWlanTag ||
+              ifaceLow.contains('wlan') ||
+              ifaceLow.contains('wifi') ||
+              ifaceLow.contains('ssid') ||
+              ifaceLow.contains('wireless') ||
+              apNum >= 1) {
+            band = '2.4';
+          } else {
+            band = 'lan';
+          }
+
+          final name = (m['HostName'] ?? m['DeviceName'] ?? m['Name'] ?? '').trim();
+          final ip = (m['IPAddress'] ?? m['IPAddr'] ?? m['IpAddress'] ?? '').trim();
+          final txBytes = int.tryParse(m['TXBytes'] ?? m['TxBytes'] ?? '');
+          final rxBytes = int.tryParse(m['RXBytes'] ?? m['RxBytes'] ?? '');
+          final rssi = m['RSSI'] != null ? int.tryParse(m['RSSI']!) : null;
+          final activeStr = (m['Active'] ?? m['Status'] ?? '1').trim().toLowerCase();
+          final isOnline = activeStr != '0' && activeStr != 'offline' && activeStr != 'false';
+
+          final existing = byMac[mac];
+          if (existing == null) {
+            byMac[mac] = ConnectedDevice(
+              mac: mac,
+              ip: ip,
+              hostname: name.isEmpty ? mac : name,
+              online: isOnline,
+              blocked: blockedMacs.contains(mac),
+              band: band,
+              rssiDbm: rssi,
+              bandPreference: bandPrefs[mac] ?? DeviceBandPreference.auto,
+              // From router AP perspective: TXBytes = sent TO client (download), RXBytes = received FROM client (upload)
+              downloadBytes: txBytes,
+              uploadBytes: rxBytes,
+            );
+          } else {
+            // Merge richer fields (prefer non-MAC hostname, non-empty IP, wireless band over generic LAN, RSSI/bytes)
+            byMac[mac] = ConnectedDevice(
+              mac: mac,
+              ip: existing.ip.isNotEmpty ? existing.ip : ip,
+              hostname:
+                  (existing.hostname != mac && existing.hostname.isNotEmpty)
+                      ? existing.hostname
+                      : (name.isEmpty ? existing.hostname : name),
+              online: existing.online || isOnline,
+              blocked: existing.blocked || blockedMacs.contains(mac),
+              band:
+                  existing.band == 'lan' && band != 'lan' ? band : existing.band,
+              rssiDbm: existing.rssiDbm ?? rssi,
+              bandPreference: existing.bandPreference,
+              downloadBytes: existing.downloadBytes ?? txBytes,
+              uploadBytes: existing.uploadBytes ?? rxBytes,
+            );
+          }
+        }
+      }
+
+      absorb(wlanObjs, defaultWlan: true);
+      absorb(accessObjs, defaultWlan: isWlanTag);
+      absorb(genericObjs, defaultWlan: isWlanTag);
     }
 
     final list = byMac.values.toList()
@@ -1731,7 +2130,7 @@ class ZteH1601pClient implements RouterClient {
     required bool enable5,
   }) async {
     if (_lastRadios.isEmpty) {
-      final xml = await _safeGet('wlanBasic', 'wlan_wlanbasiconoff_lua.lua');
+      final xml = await _safeGet(_wlanOnOffView, _wlanOnOffTag);
       if (xml != null) {
         final parsed = _parseOnOff(xml);
         _lastOnOff = parsed;
@@ -1795,8 +2194,8 @@ class ZteH1601pClient implements RouterClient {
     ]);
 
     await _postMenuData(
-      'wlanBasic',
-      'wlan_wlanbasiconoff_lua.lua',
+      _wlanOnOffView,
+      _wlanOnOffTag,
       fields,
       allowDisconnect: true,
     );
@@ -1864,8 +2263,8 @@ class ZteH1601pClient implements RouterClient {
     }
 
     await _postMenuData(
-      'wlanBasic',
-      'wlan_wlansssidconf_lua.lua',
+      _wlanSsidView,
+      _wlanSsidTag,
       fields,
       allowDisconnect: true,
     );
@@ -1880,7 +2279,7 @@ class ZteH1601pClient implements RouterClient {
     required int powerPct,
   }) async {
     if (_lastRfConfigs.isEmpty) {
-      final xml = await _safeGet('wlanBasic', 'wlan_wlanbasicadconf_lua.lua');
+      final xml = await _safeGet(_wlanRfView, _wlanRfTag);
       if (xml != null) _lastRfConfigs = _parseRfConfigs(xml);
     }
 
@@ -1949,8 +2348,8 @@ class ZteH1601pClient implements RouterClient {
 
     try {
       await _postMenuData(
-        'wlanBasic',
-        'wlan_wlanbasicadconf_lua.lua',
+        _wlanRfView,
+        _wlanRfTag,
         buildFields(customRates: true),
         allowDisconnect: true,
       );
@@ -1958,8 +2357,8 @@ class ZteH1601pClient implements RouterClient {
       if (e.code != RouterErrorCode.rejected) rethrow;
       // Fallback: keep firmware's native BasicDataRates/OpDataRates and only switch Standard + BandWidth
       await _postMenuData(
-        'wlanBasic',
-        'wlan_wlanbasicadconf_lua.lua',
+        _wlanRfView,
+        _wlanRfTag,
         buildFields(customRates: false),
         allowDisconnect: true,
       );
@@ -2054,7 +2453,7 @@ class ZteH1601pClient implements RouterClient {
     }
 
     if (_lastSsids.isEmpty) {
-      final ssidXml = await _safeGet('wlanBasic', 'wlan_wlansssidconf_lua.lua');
+      final ssidXml = await _safeGet(_wlanSsidView, _wlanSsidTag);
       if (ssidXml != null) {
         final parsed = await _parseWifiNetworks(ssidXml, _lastRfConfigs);
         _lastSsids = parsed.raw;
@@ -2915,7 +3314,8 @@ class ZteH1601pClient implements RouterClient {
   }
 
   static int _extractApNumber(String apId, int fallback) {
-    final m = RegExp(r'AP(\d+)', caseSensitive: false).firstMatch(apId);
+    final m = RegExp(r'(?:AP|SSID|WLAN)(\d+)', caseSensitive: false)
+        .firstMatch(apId);
     if (m != null) return int.tryParse(m.group(1)!) ?? fallback;
     return fallback;
   }

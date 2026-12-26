@@ -411,9 +411,10 @@ class DashboardTab extends StatelessWidget {
               ),
               _QuickActionTile(
                 title: s.speedControl,
-                subtitle: primaryWifi?.activeSpeedRate == 'default'
+                subtitle: (primaryWifi == null ||
+                        primaryWifi.activeSpeedRate == 'default')
                     ? s.t('السرعة الكاملة', 'Full Speed')
-                    : '${primaryWifi?.activeSpeedRate}M PHY',
+                    : '${primaryWifi.activeSpeedRate}M PHY',
                 icon: Icons.speed_rounded,
                 gradient: VividPalette.violetGradient,
                 onTap: () => onNavigateTab(2),

@@ -1189,5 +1189,123 @@ void main() {
       await client.reboot();
       expect(rebootPosted, isTrue);
     });
+
+    test(
+        'ZteH1601pClient short-circuits 404 menuViews, caches missing views, protects SID_HTTPS_, and falls back to login_entry sess_token on POST',
+        () async {
+      final srv = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => srv.close(force: true));
+      final url = 'http://127.0.0.1:${srv.port}';
+      var loggedIn = false;
+      var qosMenuViewHits = 0;
+      var qosMenuDataHits = 0;
+      var rebootedWithSessTok = false;
+      const freshSessTok = 'fresh_entry_sess_999';
+
+      srv.listen((HttpRequest req) async {
+        final type = req.uri.queryParameters['_type'] ?? '';
+        final tag = req.uri.queryParameters['_tag'] ?? '';
+        final body = await utf8.decoder.bind(req).join();
+        final form = Uri.splitQueryString(body);
+        final cookieHdr = req.headers.value('cookie') ?? '';
+        void send(String text) {
+          req.response.statusCode = 200;
+          req.response.write(text);
+          req.response.close();
+        }
+
+        if (req.uri.path == '/' && type.isEmpty) {
+          send(loggedIn
+              ? '<html><script>var _sessionTOKEN="init_tok"; var menuTreeObj={statusMgr:{},rebootAndReset:{}};</script></html>'
+              : '<html><input id="Frm_Username"/>ZXHN H188A</html>');
+          return;
+        }
+        if (type == 'loginData' && tag == 'login_entry') {
+          if (req.method == 'GET') {
+            send('{"lockingTime":0,"sess_token":"$freshSessTok"}');
+          } else {
+            loggedIn = true;
+            // Emit valid SID_HTTPS_ followed by a Max-Age=0 delete header to verify cookie protection
+            req.response.headers.add('Set-Cookie', 'SID_HTTPS_=valid_sid_123; Path=/; HttpOnly');
+            req.response.headers.add('Set-Cookie', 'SID_HTTPS_=; Max-Age=0; Path=/');
+            send('{"login_need_refresh":1,"sess_token":"$freshSessTok"}');
+          }
+          return;
+        }
+        if (type == 'loginData' && tag == 'login_token') {
+          send('<ajax_response_xml_root>55443322</ajax_response_xml_root>');
+          return;
+        }
+        if (!cookieHdr.contains('SID_HTTPS_=valid_sid_123')) {
+          send('<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>');
+          return;
+        }
+        if (type == 'menuView') {
+          if (tag == 'qosBasic' || tag.startsWith('qos')) {
+            qosMenuViewHits++;
+            send('<html><head><title>404 Not Found</title><script>var t = document.getElementById("tipLayer");</script></head></html>');
+            return;
+          }
+          if (tag == 'statusMgr') {
+            send('<script>var _sessionTmpToken="tmp_status";</script>');
+            return;
+          }
+          if (tag == 'rebootAndReset') {
+            send('<script>var _sessionTmpToken="tmp_reboot_rejected"; var r="/?_type=menuData&_tag=devmgr_restartmgr_lua.lua";</script>');
+            return;
+          }
+          send('<html><head><title>404 Not Found</title><script>var t = document.getElementById("tipLayer");</script></head></html>');
+          return;
+        }
+        if (type == 'menuData') {
+          if (tag.startsWith('qos_')) {
+            qosMenuDataHits++;
+            send('<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>');
+            return;
+          }
+          if (tag == 'devmgr_statusmgr_lua.lua') {
+            send('<ajax_response_xml_root><OBJ_DEVINFO_ID><Instance><ParaName>ModelName</ParaName><ParaValue>H188A</ParaValue><ParaName>SoftwareVer</ParaName><ParaValue>V2.1.1P9N3_VDF</ParaValue></Instance></OBJ_DEVINFO_ID></ajax_response_xml_root>');
+            return;
+          }
+          if (tag == 'devmgr_restartmgr_lua.lua' && req.method == 'POST') {
+            // Reject _sessionTmpToken and require fresh login_entry sess_token
+            if (form['_sessionTOKEN'] == freshSessTok) {
+              rebootedWithSessTok = true;
+              send('<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+            } else {
+              send('<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>');
+            }
+            return;
+          }
+          send('<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>');
+          return;
+        }
+        send('');
+      });
+
+      final client = ZteH1601pClient(useNativeTransport: false);
+      addTearDown(client.dispose);
+      await client.login(RouterCredentials(
+        host: url,
+        username: 'vodafone',
+        password: 'secret',
+      ));
+
+      final snap1 = await client.fetchAll();
+      expect(snap1.info.model, 'ZTE H188A');
+      // 404 qos* views must NEVER fire subsequent qos_* menuData requests!
+      expect(qosMenuDataHits, 0);
+      final hitsAfterFirst = qosMenuViewHits;
+      expect(hitsAfterFirst, greaterThan(0));
+
+      // Second fetchAll() must skip cached 404 views completely
+      await client.fetchAll();
+      expect(qosMenuViewHits, hitsAfterFirst);
+      expect(qosMenuDataHits, 0);
+
+      // Reboot falls back from rejected _sessionTmpToken to fresh login_entry sess_token
+      await client.reboot();
+      expect(rebootedWithSessTok, isTrue);
+    });
   });
 }

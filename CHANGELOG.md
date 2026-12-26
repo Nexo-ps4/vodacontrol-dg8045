@@ -8,6 +8,28 @@ All notable changes and official releases for **Router Wizard** (formerly VodaCo
 
 ---
 
+## [v3.2.5] — 2026-12-26 — ZTE 404 Short-Circuit, Set-Cookie Protection, Clean Re-Auth & Expanded Diagnostics
+
+### العربية
+- **إصلاحات مباشرة بناءً على سجلات التشخيص الفعلية لراوتر ZTE (`https://192.168.1.1`):**
+  - **إيقاف طلبات `SessionTimeout` الناتجة عن صفحات `404 Not Found`:** اكتشاف صفحة ZTE المدمجة (`<title>404 Not Found</title>` / `tipLayer`) فوراً وعدم إرسال طلبات `menuData` بعدها، مع تخزين الصفحات غير المدعومة (`_missingViews`) لتسريع التحديث ومنع إرهاق الراوتر.
+  - **إصلاح ترتيب وحماية كوكيز الجلسة (`SID_HTTPS_`) على أندرويد:** قراءة ترويسات `Set-Cookie` بترتيب الشبكة الأصلي (`getHeaderFieldKey`/`getHeaderField`) بدلاً من `headerFields` ومنع أي ترويسة حذف/انتهاء في نفس الرد من مسح `SID_HTTPS_` الجديد.
+  - **تنظيف الجلسة المنتهية قبل إعادة الدخول (`_reauthenticate`):** مسح الكوكيز القديمة تلقائياً قبل إعادة المصادقة، ومنع الدخول لشاشة فارغة (`ZTE Home Gateway`) إذا لم يحتفظ الراوتر بجلسة نشطة.
+  - **اكتشاف حقيقي لقائمة الراوتر (`menuTreeObj`):** استبدال طلب `?_type=menuTree` غير الموجود بقراءة شجرة القوائم الفعلية من الصفحة الرئيسية `/` و`homePage`.
+  - **توافق أوسع مع حفظ التغييرات وإعادة التشغيل (`_postMenuData`):** إضافة بديل جلب `sess_token` جديد من `login_entry` عند رفض `_sessionTmpToken`، وإضافة بديل هيدر `Check` بنص `SHA-256` غير مشفّر للموديلات الشبيهة بـ H2640.
+  - **توسيع تقرير التشخيص (`Diagnostics`):** إظهار ملخص الاكتشاف والمصادقة (`DISCOVER` / `DETECT` / `WEBVIEW`) في أعلى التقرير وزيادة السجلات المصدّرة إلى 60 سطراً (بدلاً من 25).
+
+### English
+- **Fixes Driven by Real ZTE Router Diagnostics (`https://192.168.1.1`):**
+  - **404 `menuView` Short-Circuit & Caching:** Detects ZTE's HTTP 200 `<title>404 Not Found</title>` (`tipLayer`/`blackMask`) page immediately, skips all subsequent `menuData` calls that would fail with `SessionTimeout`, and caches unsupported views (`_missingViews`) per session.
+  - **Android Wire-Order `Set-Cookie` Protection:** Reads `Set-Cookie` headers via indexed `getHeaderFieldKey`/`getHeaderField` in exact wire order and prevents `Max-Age=0` / deleted headers in the same response from wiping a newly issued `SID_HTTPS_` cookie.
+  - **Clean Re-Authentication & Dead-Session Guard:** Clears stale expired cookies in `_reauthenticate()` before re-logging in, and blocks silently entering an empty `ZTE Home Gateway` dashboard on Android when session liveness verification fails.
+  - **Real `menuTreeObj` Shell Discovery:** Replaced nonexistent `?_type=menuTree` probe with authenticated `/` shell & `homePage` menu discovery.
+  - **Multi-Strategy ZTE `POST` Fallbacks (`_postMenuData`):** Automatically falls back to a fresh `login_entry` `sess_token` when `_sessionTmpToken` returns `SessionTimeout`, and supports plaintext `SHA-256` hex `Check` headers for H2640-family firmwares.
+  - **Richer Diagnostics Export:** Surfaces `DISCOVER` / `DETECT` / `WEBVIEW` highlights and snapshot counts at the top of the report and expands exported logs from 25 to 60 entries.
+
+---
+
 ## [v3.2.4] — 2026-12-26 — Full Audit Across All 14 ZTE Routers (V9+ Lua & Legacy GCH)
 
 ### العربية

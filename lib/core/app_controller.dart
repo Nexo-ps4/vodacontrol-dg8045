@@ -703,10 +703,30 @@ class AppController extends ChangeNotifier {
     buf.writeln('Router Wizard Diagnostics (${DateTime.now().toIso8601String()})');
     buf.writeln('Host: ${_client?.activeBaseUrl ?? _savedHost}');
     buf.writeln('Model: ${_snapshot?.info.model ?? selectedModelSpec?.fullName ?? _savedRouterModel.name}');
+    if (_snapshot != null) {
+      buf.writeln(
+        'Summary: fw=${_snapshot!.info.softwareVersion} '
+        'wifi=${_snapshot!.wifiNetworks.length} '
+        'devices=${_snapshot!.devices.length} '
+        'dns=${_snapshot!.dns.primaryDns}',
+      );
+    }
     if (_lastError != null) buf.writeln('LastError: $_lastError');
     final entries = apiLogs;
+    final highlights = entries
+        .where((l) =>
+            l.method == 'DISCOVER' ||
+            l.method == 'DETECT' ||
+            l.method == 'WEBVIEW')
+        .toList();
+    if (highlights.isNotEmpty) {
+      buf.writeln('--- Discovery & Auth Summary (${highlights.length}) ---');
+      for (final l in highlights.take(15)) {
+        buf.writeln('${l.method} ${l.path} [${l.statusCode ?? "ERR"}] ${l.summary}');
+      }
+    }
     buf.writeln('--- Recent API Logs (${entries.length}) ---');
-    for (final l in entries.take(25)) {
+    for (final l in entries.take(60)) {
       buf.writeln('${l.method} ${l.path} [${l.statusCode ?? "ERR"}] ${l.summary}');
     }
     return buf.toString();

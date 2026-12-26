@@ -850,14 +850,20 @@ class MainActivity : FlutterActivity() {
             var location = ""
             var headerCsrfParam = ""
             var headerCsrfToken = ""
-            for ((key, values) in conn.headerFields) {
-                if (key == null || values == null || values.isEmpty()) continue
-                when {
-                    key.equals("Set-Cookie", ignoreCase = true) -> setCookies.addAll(values)
-                    key.equals("Location", ignoreCase = true) -> location = values.first()
-                    key.equals("csrf_param", ignoreCase = true) -> headerCsrfParam = values.first()
-                    key.equals("csrf_token", ignoreCase = true) -> headerCsrfToken = values.first()
+            var idx = 0
+            while (true) {
+                val key = conn.getHeaderFieldKey(idx)
+                val value = conn.getHeaderField(idx)
+                if (key == null && value == null) break
+                if (key != null && value != null) {
+                    when {
+                        key.equals("Set-Cookie", ignoreCase = true) -> setCookies.add(value)
+                        key.equals("Location", ignoreCase = true) -> location = value
+                        key.equals("csrf_param", ignoreCase = true) -> headerCsrfParam = value
+                        key.equals("csrf_token", ignoreCase = true) -> headerCsrfToken = value
+                    }
                 }
+                idx++
             }
 
             return mapOf(

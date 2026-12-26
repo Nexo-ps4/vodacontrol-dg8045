@@ -46,6 +46,7 @@ class ZteH1601pClient implements RouterClient {
 
   // Dynamic menuView -> menuData tag discovery (supports H1601P, H188A V2/V2.1/V6, H288A, F670L, etc.)
   final Set<String> _discoveredMenuViews = {};
+  final Set<String> _missingViews = {};
   final Map<String, List<String>> _viewDataTags = {};
   String _wlanOnOffView = 'wlanBasic';
   String _wlanOnOffTag = 'wlan_wlanbasiconoff_lua.lua';
@@ -212,6 +213,18 @@ class ZteH1601pClient implements RouterClient {
         body.contains('<IF_ERRORSTR>SessionTimeout</IF_ERRORSTR>');
   }
 
+  /// Checks if a ZTE `menuView` response returned the built-in 404 HTML template
+  /// (`<title>404 Not Found</title>` + `tipLayer` / `blackMask`) for a view tag
+  /// that does not exist or is disabled for the current user role.
+  static bool isViewNotFound(String body) {
+    final low = body.toLowerCase();
+    return low.contains('<title>404 not found</title>') ||
+        (low.contains('404 not found') &&
+            (low.contains('tiplayer') ||
+                low.contains('blackmask') ||
+                low.contains('<html')));
+  }
+
   /// Extracts a non-SUCC `<IF_ERRORSTR>` message if present.
   static String? extractXmlError(String body) {
     final m = RegExp(r'<IF_ERRORSTR>([^<]+)</IF_ERRORSTR>',
@@ -301,12 +314,23 @@ class ZteH1601pClient implements RouterClient {
     for (final m in re1.allMatches(html)) {
       found.add(m.group(1)!.trim());
     }
-    // Pattern 2: menuTreeObj keys like "wlanBasic":{ or id:"wlanConfig"
+    // Pattern 2: menuTreeObj keys like "wlanBasic":{ or wlanConfig:{ or id:"lanMgrIpv4"
     final re2 = RegExp(
-      r'''["']((?:wlan|wifi|localNet|lan|access|home|parent|qos|ethWan|dslWan)[A-Za-z0-9_]*)["']\s*[:,\}]''',
+      r'''["']?((?:wlan|wifi|ssid|localNet|lanMgr|lanIpv|dhcp|dns|access|home|status|dslWan|ethWan|ethSfp|parent|qos|reboot|restart|devMgr|sysMgr|account|userMgr)[A-Za-z0-9_]*)["']?\s*[:,\}]''',
       caseSensitive: false,
     );
     for (final m in re2.allMatches(html)) {
+      final id = m.group(1)!.trim();
+      if (id.length >= 4 && id.length <= 36 && !id.endsWith('.lua')) {
+        found.add(id);
+      }
+    }
+    // Pattern 3: HTML menu node ids / page attributes (e.g. id="wlanConfig", page:"rebootAndReset")
+    final re3 = RegExp(
+      r'''(?:id|page|menuId)\s*[:=]\s*["']((?:wlan|wifi|ssid|localNet|lanMgr|dhcp|status|reboot|restart|devMgr|account|parent|qos|dslWan|ethWan)[A-Za-z0-9_]*)["']''',
+      caseSensitive: false,
+    );
+    for (final m in re3.allMatches(html)) {
       final id = m.group(1)!.trim();
       if (id.length >= 4 && id.length <= 36 && !id.endsWith('.lua')) {
         found.add(id);
@@ -328,7 +352,10 @@ class ZteH1601pClient implements RouterClient {
     if (html.contains('menuView') ||
         html.contains('menuTree') ||
         html.contains('wlanBasic') ||
-        html.contains('localNetStatus')) {
+        html.contains('wlanConfig') ||
+        html.contains('localNetStatus') ||
+        html.contains('statusMgr') ||
+        html.contains('rebootAndReset')) {
       _discoveredMenuViews.addAll(extractMenuViewIds(html));
     }
 
@@ -444,7 +471,7 @@ class ZteH1601pClient implements RouterClient {
         summary: summary.length > 260 ? '${summary.substring(0, 260)}...' : summary,
       ),
     );
-    if (_logs.length > 80) _logs.removeLast();
+    if (_logs.length > 120) _logs.removeLast();
   }
 
   String _cookieHeader() {
@@ -453,17 +480,26 @@ class ZteH1601pClient implements RouterClient {
   }
 
   void _absorbSetCookies(Iterable<String> rawHeaders) {
+    final setInThisResp = <String>{};
     for (final raw in rawHeaders) {
-      final firstPart = raw.split(';').first.trim();
+      final parts = raw.split(';');
+      final firstPart = parts.first.trim();
       final idx = firstPart.indexOf('=');
       if (idx <= 0) continue;
       final name = firstPart.substring(0, idx).trim();
       final val = firstPart.substring(idx + 1).trim();
       if (name.isEmpty) continue;
-      if (val.isEmpty || val.toLowerCase() == 'deleted') {
-        if (name != '_TESTCOOKIESUPPORT') _cookies.remove(name);
+      final lowRaw = raw.toLowerCase();
+      final isExpired = lowRaw.contains('max-age=0') ||
+          lowRaw.contains('expires=thu, 01 jan 1970') ||
+          lowRaw.contains('expires=thu, 01-jan-1970');
+      if (val.isEmpty || val.toLowerCase() == 'deleted' || isExpired) {
+        if (name != '_TESTCOOKIESUPPORT' && !setInThisResp.contains(name)) {
+          _cookies.remove(name);
+        }
       } else {
         _cookies[name] = val;
+        setInThisResp.add(name);
       }
     }
   }
@@ -712,6 +748,7 @@ class ZteH1601pClient implements RouterClient {
       ..['_TESTCOOKIESUPPORT'] = '1';
     _sessionToken = '';
     _sessionTmpToken = '';
+    _missingViews.clear();
     _loggedIn = false;
 
     // If no scheme was explicitly given and we don't have a preferredBaseUrl yet,
@@ -761,14 +798,21 @@ class ZteH1601pClient implements RouterClient {
     const checkTimeout = Duration(seconds: 5);
     Future<bool> checkPair(String viewTag, String dataTag) async {
       try {
-        await _primeView(viewTag, customTimeout: checkTimeout);
+        final viewHtml = await _primeView(viewTag, customTimeout: checkTimeout);
+        if (viewHtml.isEmpty ||
+            isViewNotFound(viewHtml) ||
+            isSessionTimeout(viewHtml)) {
+          return false;
+        }
         final probe = await _rawRequest(
           'GET',
           '/?_type=menuData&_tag=$dataTag&_=${_ts()}',
           customTimeout: checkTimeout,
         );
         if (probe.status >= 300 && probe.status < 400) return false;
-        if (isSessionTimeout(probe.body)) return false;
+        if (isSessionTimeout(probe.body) || isViewNotFound(probe.body)) {
+          return false;
+        }
         if (probe.body.contains('<OBJ_') ||
             probe.body.contains('<Instance') ||
             probe.body.contains('ajax_response_xml_root')) {
@@ -786,8 +830,12 @@ class ZteH1601pClient implements RouterClient {
     if (await checkPair('localNetStatus', 'accessdev_ssiddev_lua.lua')) {
       return true;
     }
+    if (await checkPair('homePage', 'accessdev_homepage_lua.lua')) return true;
     if (await checkPair('wlanBasic', 'wlan_wlansssidconf_lua.lua')) return true;
     if (await checkPair('wlanConfig', 'wlan_wlanssidconf_lua.lua')) return true;
+    if (await checkPair('dslWanStatus', 'dsl_interface_status_lua.lua')) {
+      return true;
+    }
     return false;
   }
 
@@ -957,30 +1005,48 @@ class ZteH1601pClient implements RouterClient {
       // Login succeeded if `login_need_refresh` is true OR there is no error message
       // (some ZTE builds omit `login_need_refresh` on success).
       if (needRefresh || (errMsg.isEmpty && !low.contains('incorrect') && !low.contains('fail') && !low.contains('wrong') && !low.contains('invalid'))) {
-        // Fetch authenticated shell `/` to capture fresh _sessionTOKEN & _sessionTmpToken
+        // Fetch authenticated shell `/` to capture fresh _sessionTOKEN, _sessionTmpToken & menuTree
+        var shellHasLoginForm = false;
         try {
           final authShell = await _rawRequest('GET', '/', isAjax: false);
           _inspectShellHtml(authShell.body);
+          shellHasLoginForm = authShell.body.contains('Frm_Username');
         } catch (_) {}
+
+        _recordLog(
+          'DISCOVER',
+          'shell',
+          200,
+          'cookies=${_cookies.keys.join(",")} '
+          'views=${_discoveredMenuViews.take(12).join(",")} '
+          'enc=$_getEncode/$_setEncode/$_integCheck '
+          'loginForm=$shellHasLoginForm',
+        );
 
         // Verify the session is genuinely active (prevents entering Dashboard with 0 devices!)
         final live = await _verifySessionLive();
         if (live) return;
 
         // If native SHA-256 cookie wasn't accepted by firmware, fall back to WebView once
-        if (useNativeTransport && _reauthInFlight == null) {
+        if (useNativeTransport) {
           final ok = await _tryWebViewFallback(creds);
           if (ok) return;
+          throw const RouterException(
+            code: RouterErrorCode.expired,
+            messageEn:
+                'ZTE router did not keep the login session active. Close any browser tab open on 192.168.1.1 and retry.',
+            messageAr:
+                'راوتر ZTE لم يحتفظ بجلسة الدخول نشطة. أغلق أي متصفح مفتوح على 192.168.1.1 ثم أعد المحاولة.',
+          );
         }
 
-        // If needRefresh was explicitly true (e.g., minimal unit-test mock server
-        // that doesn't implement statusMgr on login), allow proceeding.
+        // Non-Android unit-test mock servers may omit statusMgr while returning needRefresh=1
         if (needRefresh) return;
       }
 
       // If standard SHA256 was rejected on Android, try WebView login once
       // (in case Vodafone H1601P / H188A firmware uses a custom login hash!)
-      if (useNativeTransport && _reauthInFlight == null) {
+      if (useNativeTransport) {
         final ok = await _tryWebViewFallback(creds);
         if (ok) return;
       }
@@ -996,7 +1062,7 @@ class ZteH1601pClient implements RouterClient {
     }
 
     // Fallback to WebView if response wasn't JSON
-    if (useNativeTransport && _reauthInFlight == null) {
+    if (useNativeTransport) {
       await _loginViaWebView(creds);
       return;
     }
@@ -1070,7 +1136,9 @@ class ZteH1601pClient implements RouterClient {
       );
     }
 
-    _cookies['_TESTCOOKIESUPPORT'] = '1';
+    _cookies
+      ..clear()
+      ..['_TESTCOOKIESUPPORT'] = '1';
     if (cookie.isNotEmpty) {
       for (final part in cookie.split(';')) {
         final idx = part.indexOf('=');
@@ -1121,13 +1189,21 @@ class ZteH1601pClient implements RouterClient {
     }
 
     final future = () async {
+      // Clear stale expired SID cookies so ZTE issues a genuinely fresh session
+      _cookies
+        ..clear()
+        ..['_TESTCOOKIESUPPORT'] = '1';
+      _sessionToken = '';
+      _sessionTmpToken = '';
+      _missingViews.clear();
       try {
         await _loginOnCurrentBase(c);
         _loggedIn = true;
       } on RouterException catch (e) {
         if (e.code == RouterErrorCode.badCredentials ||
             e.code == RouterErrorCode.locked ||
-            e.code == RouterErrorCode.sessionBusy) {
+            e.code == RouterErrorCode.sessionBusy ||
+            e.code == RouterErrorCode.expired) {
           _loggedIn = false;
           rethrow;
         }
@@ -1177,12 +1253,17 @@ class ZteH1601pClient implements RouterClient {
     bool withMenu3 = true,
     Duration? customTimeout,
   }) async {
+    if (_missingViews.contains(viewTag)) return '';
     final extra = withMenu3 ? '&Menu3Location=0' : '';
     final resp = await _rawRequest(
       'GET',
       '/?_type=menuView&_tag=$viewTag$extra&_=${_ts()}',
       customTimeout: customTimeout,
     );
+    if (resp.status == 404 || isViewNotFound(resp.body)) {
+      _missingViews.add(viewTag);
+      return '';
+    }
     _inspectShellHtml(resp.body);
     final advertised = extractAdvertisedLuaTags(resp.body);
     if (advertised.isNotEmpty) {
@@ -1204,7 +1285,11 @@ class ZteH1601pClient implements RouterClient {
         customTimeout: customTimeout,
       );
       if (resp.status >= 300 && resp.status < 400) return null;
-      if (resp.body.isEmpty || isSessionTimeout(resp.body)) return null;
+      if (resp.body.isEmpty ||
+          isSessionTimeout(resp.body) ||
+          isViewNotFound(resp.body)) {
+        return null;
+      }
       _inspectShellHtml(resp.body);
       return resp.body;
     } catch (_) {
@@ -1214,16 +1299,32 @@ class ZteH1601pClient implements RouterClient {
 
   Future<void> _ensureMenuTreeDiscovered() async {
     if (_discoveredMenuViews.isNotEmpty) return;
+    // ZTE V9+ embeds the navigation menuTree inside the authenticated `/` shell
+    // and/or `homePage` view rather than a separate `?_type=menuTree` endpoint.
     try {
-      final resp = await _rawRequest(
+      final shell = await _rawRequest(
         'GET',
-        '/?_type=menuTree&_=${_ts()}',
+        '/',
         customTimeout: const Duration(seconds: 4),
+        isAjax: false,
       );
-      if (resp.status == 200 && resp.body.isNotEmpty) {
-        _discoveredMenuViews.addAll(extractMenuViewIds(resp.body));
+      if (shell.status == 200 && shell.body.isNotEmpty) {
+        _inspectShellHtml(shell.body);
+        _discoveredMenuViews.addAll(extractMenuViewIds(shell.body));
       }
     } catch (_) {}
+    if (_discoveredMenuViews.isEmpty) {
+      try {
+        final homeHtml = await _primeView(
+          'homePage',
+          withMenu3: false,
+          customTimeout: const Duration(seconds: 4),
+        );
+        if (homeHtml.isNotEmpty) {
+          _discoveredMenuViews.addAll(extractMenuViewIds(homeHtml));
+        }
+      } catch (_) {}
+    }
   }
 
   /// Dynamically discovers and fetches Wi-Fi On/Off, SSID, and RF XML payloads
@@ -1245,7 +1346,11 @@ class ZteH1601pClient implements RouterClient {
       } catch (_) {
         return;
       }
-      if (isSessionTimeout(viewHtml)) return;
+      if (viewHtml.isEmpty ||
+          isViewNotFound(viewHtml) ||
+          isSessionTimeout(viewHtml)) {
+        return;
+      }
       final viewToken = _sessionTmpToken;
 
       final advertised = extractAdvertisedLuaTags(viewHtml);
@@ -1370,7 +1475,11 @@ class ZteH1601pClient implements RouterClient {
       } catch (_) {
         return;
       }
-      if (isSessionTimeout(viewHtml)) return;
+      if (viewHtml.isEmpty ||
+          isViewNotFound(viewHtml) ||
+          isSessionTimeout(viewHtml)) {
+        return;
+      }
 
       final advertised = extractAdvertisedLuaTags(viewHtml);
       final tags = <String>[
@@ -1466,6 +1575,9 @@ class ZteH1601pClient implements RouterClient {
     Duration? customTimeout,
   }) async {
     final viewHtml = await _primeView(viewTag, customTimeout: customTimeout);
+    if (viewHtml.isEmpty || isViewNotFound(viewHtml)) {
+      return '';
+    }
     if (isSessionTimeout(viewHtml) && retry) {
       await _reauthenticate();
       return _getMenuData(
@@ -1497,6 +1609,28 @@ class ZteH1601pClient implements RouterClient {
     return resp.body;
   }
 
+  /// Queries `GET /?_type=loginData&_tag=login_entry` to obtain a fresh
+  /// `sess_token` (required by ZTE V9+ variants such as H288A/F6640/H6745 on POST).
+  Future<String?> _fetchFreshSessToken() async {
+    try {
+      final resp = await _rawRequest(
+        'GET',
+        '/?_type=loginData&_tag=login_entry',
+        customTimeout: const Duration(seconds: 4),
+      );
+      if (resp.status == 200 && resp.body.trim().startsWith('{')) {
+        final j = jsonDecode(resp.body) as Map<String, dynamic>;
+        final tok = (j['sess_token'] ?? '').toString().trim();
+        if (tok.isNotEmpty) {
+          final clean = unescapeJsHex(tok);
+          _sessionToken = clean;
+          return clean;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<String?> _postMenuData(
     String viewTag,
     String dataTag,
@@ -1504,6 +1638,8 @@ class ZteH1601pClient implements RouterClient {
     bool allowDisconnect = false,
     bool retry = true,
     bool forceCheckHeader = false,
+    bool plainSha256Check = false,
+    String? overrideToken,
   }) async {
     final viewHtml = await _primeView(viewTag);
     if (isSessionTimeout(viewHtml) && retry) {
@@ -1515,22 +1651,27 @@ class ZteH1601pClient implements RouterClient {
         allowDisconnect: allowDisconnect,
         retry: false,
         forceCheckHeader: forceCheckHeader,
+        plainSha256Check: plainSha256Check,
       );
     }
 
     // ZTE V9+ (H188A, H1601P, F670L, F6600P) validates POSTs against the fresh
-    // per-view `_sessionTmpToken` emitted by `menuView`, falling back to `_sessionToken`.
-    final activeToken =
-        _sessionTmpToken.isNotEmpty ? _sessionTmpToken : _sessionToken;
+    // per-view `_sessionTmpToken` emitted by `menuView`, or `sess_token` from `login_entry`.
+    final activeToken = (overrideToken != null && overrideToken.isNotEmpty)
+        ? overrideToken
+        : (_sessionTmpToken.isNotEmpty ? _sessionTmpToken : _sessionToken);
     final allFields = [
       ...fields,
       MapEntry('_sessionTOKEN', activeToken),
     ];
     final formBody = encodeZteForm(allFields);
     final shouldSendCheck =
-        forceCheckHeader || _integCheck || _rsaPubKeyPem != null;
+        forceCheckHeader || plainSha256Check || _integCheck || _rsaPubKeyPem != null;
     String? checkHeader;
-    if (shouldSendCheck && useNativeTransport) {
+    if (plainSha256Check) {
+      // H2640 and select ZTE V9+ builds verify unencrypted SHA256 hex digest in Check header
+      checkHeader = sha256.convert(utf8.encode(formBody)).toString();
+    } else if (shouldSendCheck && useNativeTransport) {
       try {
         final digestHex = sha256.convert(utf8.encode(formBody)).toString();
         checkHeader = await _nativeHttp.invokeMethod<String>('zteRsaEncrypt', {
@@ -1553,7 +1694,22 @@ class ZteH1601pClient implements RouterClient {
       if ((isSessionTimeout(resp.body) ||
               (resp.status >= 300 && resp.status < 400)) &&
           retry) {
-        // If we haven't tried sending the RSA Check header yet on Android, try with Check too
+        // 1. Try fresh `sess_token` from login_entry (some ZTE V9+ firmwares expect it over _sessionTmpToken)
+        if (overrideToken == null) {
+          final freshTok = await _fetchFreshSessToken();
+          if (freshTok != null && freshTok != activeToken) {
+            return await _postMenuData(
+              viewTag,
+              dataTag,
+              fields,
+              allowDisconnect: allowDisconnect,
+              retry: false,
+              forceCheckHeader: forceCheckHeader || useNativeTransport,
+              overrideToken: freshTok,
+            );
+          }
+        }
+        // 2. If we haven't tried sending the RSA Check header yet on Android, try with Check too
         if (useNativeTransport && !shouldSendCheck) {
           return await _postMenuData(
             viewTag,
@@ -1564,6 +1720,7 @@ class ZteH1601pClient implements RouterClient {
             forceCheckHeader: true,
           );
         }
+        // 3. Re-authenticate with clean cookies and retry once
         await _reauthenticate();
         return await _postMenuData(
           viewTag,
@@ -1577,15 +1734,28 @@ class ZteH1601pClient implements RouterClient {
       _inspectShellHtml(resp.body);
       final xmlErr = extractXmlError(resp.body);
       if (xmlErr != null) {
-        if (useNativeTransport && !shouldSendCheck && retry) {
-          return await _postMenuData(
-            viewTag,
-            dataTag,
-            fields,
-            allowDisconnect: allowDisconnect,
-            retry: false,
-            forceCheckHeader: true,
-          );
+        if (retry) {
+          if (useNativeTransport && !shouldSendCheck) {
+            return await _postMenuData(
+              viewTag,
+              dataTag,
+              fields,
+              allowDisconnect: allowDisconnect,
+              retry: false,
+              forceCheckHeader: true,
+            );
+          }
+          if (!plainSha256Check && shouldSendCheck) {
+            return await _postMenuData(
+              viewTag,
+              dataTag,
+              fields,
+              allowDisconnect: allowDisconnect,
+              retry: false,
+              plainSha256Check: true,
+              overrideToken: overrideToken,
+            );
+          }
         }
         throw RouterException(
           code: RouterErrorCode.rejected,
@@ -1942,7 +2112,11 @@ class ZteH1601pClient implements RouterClient {
       } catch (_) {
         return null;
       }
-      if (isSessionTimeout(viewHtml)) return null;
+      if (viewHtml.isEmpty ||
+          isViewNotFound(viewHtml) ||
+          isSessionTimeout(viewHtml)) {
+        return null;
+      }
 
       final advertised = extractAdvertisedLuaTags(viewHtml);
       final tags = <String>[
@@ -3100,7 +3274,9 @@ class ZteH1601pClient implements RouterClient {
       } catch (_) {
         continue;
       }
-      if (isSessionTimeout(html)) continue;
+      if (html.isEmpty || isViewNotFound(html) || isSessionTimeout(html)) {
+        continue;
+      }
       final adv = extractAdvertisedLuaTags(html);
       final restartTag = adv
           .where((t) {

@@ -75,6 +75,17 @@ class _WifiTabState extends State<WifiTab> {
       ),
     );
     if (!mounted) return;
+    if (err == null) {
+      final refreshed = widget.controller.snapshot?.wifiNetworks ?? [];
+      if (refreshed.isNotEmpty) {
+        setState(() {
+          _syncFromNetwork(
+            refreshed[_selectedSsidIdx.clamp(0, refreshed.length - 1)],
+            force: true,
+          );
+        });
+      }
+    }
     showVividSnack(context, err ?? s.wifiSavedMsg, isError: err != null);
   }
 

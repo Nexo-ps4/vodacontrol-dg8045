@@ -8,6 +8,34 @@ All notable changes and official releases for **Router Wizard** (formerly VodaCo
 
 ---
 
+## [v3.2.3] — 2026-12-26 — ZTE Password Save, SSID Display, DNS & Reboot Fixes
+
+### العربية
+- **إصلاح جذري لجميع طلبات الحفظ على راوترات ZTE (`_sessionTmpToken` + `Check`):**
+  - إرسال الرمز المتجدد `_sessionTmpToken` القادم من صفحة الـ `menuView` مع كل عملية `POST` (بدلاً من `_sessionToken` القديم) مع إعادة المحاولة التلقائية بهيدر `Check` المشفر بـ RSA.
+- **إصلاح عرض اسم شبكة الواي فاي (`ESSID`) بشكل صحيح:**
+  - فك تشفير `ESSID` المشفر بـ AES في `<encode>`، وفك رموز XML الرقمية (`&#32;`، `&#45;`، `&#x..;`)، وإخفاء شبكات الضيوف المعطّلة (`AP2–AP4` و`AP6–AP8`).
+- **إصلاح حفظ كلمة السر (كلمة سر الواي فاي + تذكر كلمة سر الدخول + تغيير باسورد الراوتر):**
+  - حفظ كل حقول الـ AP الأصلية (Read-Modify-Write) مع تبديل تلقائي بين التشفير والنص الصريح عند الحاجة وتحديث الحقول فوراً في واجهة الواي فاي، وإصلاح استعادة كلمة مرور الدخول المحفوظة بعد تحميل `SharedPreferences`.
+- **إصلاح إعادة تشغيل الراوتر (Reboot):**
+  - اكتشاف صفحة `rebootAndReset` تلقائياً وإرسال `IF_ACTION=Restart` + `Btn_restart=` (مع بديل `DevRestart`) بالرمز المتجدد `_sessionTmpToken`.
+- **إصلاح حفظ أي DNS على ZTE:**
+  - تصحيح قيمة `DnsServerSource` المعكوسة (`0` للـ DNS اليدوي و`1` لـ ISP)، واكتشاف صفحة DHCP تلقائياً، وحفظ جميع حقول DHCP الأصلية للراوتر مع دعم `DNSServer1/2` و`DNSServers1/2`.
+
+### English
+- **Fixed All ZTE V9+ Write/Save Operations (`_sessionTmpToken` + RSA `Check`):**
+  - Every `POST` now sends the fresh per-view `_sessionTmpToken` extracted from `menuView` (instead of the stale login `_sessionToken`) with automatic RSA `Check` header retry.
+- **Fixed Wrong Wi-Fi Network Name (`ESSID`) Display:**
+  - Decrypts AES-encoded `ESSID` fields, decodes decimal/hex XML entities (`&#32;`, `&#45;`, `&#x..;`), and filters out disabled ghost SSIDs (`AP2–AP4` / `AP6–AP8`).
+- **Fixed Password Saving (Wi-Fi Password, Remember Login Password & Admin Password):**
+  - Preserves raw AP/PSK fields on save with encrypted/plaintext auto-fallback, refreshes Wi-Fi form fields immediately after save, discovers account manager endpoints dynamically, and waits for `prefsLoaded` before locking LoginScreen credential restore.
+- **Fixed ZTE Router Reboot:**
+  - Discovers `rebootAndReset` view (with `devMgr`/`sysMgr` fallbacks) and sends `IF_ACTION=Restart` + `Btn_restart=` (with `DevRestart` fallback) signed with `_sessionTmpToken`.
+- **Fixed Saving Custom DNS on ZTE:**
+  - Fixed inverted `DnsServerSource` polarity (`0` = Manual DNS, `1` = ISP DNS), added dynamic DHCP view/tag discovery, and switched to full read-modify-write preserving all firmware DHCP fields (`DNSServer1/2` & `DNSServers1/2`).
+
+---
+
 ## [v3.2.2] — 2026-12-26 — ZTE H188A (V2.1.1P9N3_VDF) Wi-Fi & Devices Auto-Discovery
 
 ### العربية

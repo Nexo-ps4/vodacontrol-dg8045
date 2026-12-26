@@ -861,13 +861,18 @@ void main() {
     });
 
     test(
-        'ZTE H188A (V2.1.1P9N3_VDF) dynamic menuView/Lua discovery reads Wi-Fi & devices without SessionTimeout',
+        'ZTE H188A (V2.1.1P9N3_VDF) dynamic menuView/Lua discovery reads Wi-Fi & devices and saves password, DNS & reboot with _sessionTmpToken',
         () async {
       final h188Server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => h188Server.close(force: true));
       final h188Url = 'http://127.0.0.1:${h188Server.port}';
       var h188LoggedIn = false;
-      var updatedSsid = 'Vodafone_H188A_2.4G';
+      var updatedSsid = 'My&#32;Home&#45;2.4G';
+      var updatedPass = 'Pass12345';
+      var savedDns1 = '0.0.0.0';
+      var savedDnsSource = '1';
+      var h188Rebooted = false;
+      var activeTmpToken = 'tmp001';
 
       h188Server.listen((HttpRequest req) async {
         final type = req.uri.queryParameters['_type'] ?? '';
@@ -882,7 +887,7 @@ void main() {
 
         if (req.uri.path == '/' && type.isEmpty) {
           send(h188LoggedIn
-              ? '<html><script>var _sessionTOKEN="h188tok"; var menuTree={"wlanConfig":{},"localNetStatus":{}};</script></html>'
+              ? '<html><script>var _sessionTOKEN="h188tok"; var menuTree={"wlanConfig":{},"localNetStatus":{},"lanMgrIpv4":{},"rebootAndReset":{}};</script></html>'
               : '<html><input id="Frm_Username"/>ZXHN H188A</html>');
           return;
         }
@@ -901,13 +906,18 @@ void main() {
           return;
         }
         if (type == 'menuView') {
+          activeTmpToken = 'tmp_${tag}_ok';
+          // Hex-escape token just like real ZTE V9+ firmware
+          final hexTok = activeTmpToken.codeUnits
+              .map((c) => '\\x${c.toRadixString(16).padLeft(2, '0')}')
+              .join();
           if (tag == 'wlanBasic') {
-            // Simulate H188A where WLAN settings live under `wlanConfig` instead of `wlanBasic`
             send('<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>');
             return;
           }
           if (tag == 'wlanConfig') {
             send('''<script>
+              var _sessionTmpToken = "$hexTok";
               var a = "/?_type=menuData&_tag=wlan_wlanbasiconoff_lua.lua";
               var b = "/?_type=menuData&_tag=wlan_wlanssidconf_lua.lua";
               var c = "/?_type=menuData&_tag=wlan_wlanbasicadconf_lua.lua";
@@ -916,15 +926,35 @@ void main() {
           }
           if (tag == 'localNetStatus') {
             send('''<script>
+              var _sessionTmpToken = "$hexTok";
               var w = "/?_type=menuData&_tag=accessdev_ssiddev_lua.lua";
               var l = "/?_type=menuData&_tag=accessdev_landevs_lua.lua";
             </script>''');
             return;
           }
-          send('<html></html>');
+          if (tag == 'lanMgrIpv4') {
+            send('''<script>
+              var _sessionTmpToken = "$hexTok";
+              var d = "/?_type=menuData&_tag=Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua";
+            </script>''');
+            return;
+          }
+          if (tag == 'rebootAndReset') {
+            send('''<script>
+              var _sessionTmpToken = "$hexTok";
+              var r = "/?_type=menuData&_tag=devmgr_restartmgr_lua.lua";
+            </script>''');
+            return;
+          }
+          send('<html><script>var _sessionTmpToken="$hexTok";</script></html>');
           return;
         }
         if (type == 'menuData') {
+          // Enforce real ZTE V9+ rule: every POST must carry fresh _sessionTmpToken
+          if (req.method == 'POST' && form['_sessionTOKEN'] != activeTmpToken) {
+            send('<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>');
+            return;
+          }
           switch (tag) {
             case 'devmgr_statusmgr_lua.lua':
               send('''<ajax_response_xml_root><OBJ_DEVINFO_ID><Instance>
@@ -941,14 +971,19 @@ void main() {
             case 'wlan_wlanssidconf_lua.lua':
               if (req.method == 'POST') {
                 updatedSsid = form['ESSID'] ?? updatedSsid;
+                if ((form['KeyPassphrase'] ?? '').isNotEmpty) {
+                  updatedPass = form['KeyPassphrase']!;
+                }
                 send('<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
                 return;
               }
               send('''<ajax_response_xml_root><OBJ_WLANAP_ID>
                 <Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP1</ParaValue><ParaName>Enable</ParaName><ParaValue>1</ParaValue><ParaName>ESSID</ParaName><ParaValue>$updatedSsid</ParaValue></Instance>
+                <Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP2</ParaValue><ParaName>Enable</ParaName><ParaValue>0</ParaValue><ParaName>ESSID</ParaName><ParaValue>Disabled_Ghost_SSID2</ParaValue></Instance>
                 <Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP5</ParaValue><ParaName>Enable</ParaName><ParaValue>1</ParaValue><ParaName>ESSID</ParaName><ParaValue>Vodafone_H188A_5G</ParaValue></Instance>
               </OBJ_WLANAP_ID><OBJ_WLANPSK_ID>
-                <Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP1.PSK1</ParaValue><ParaName>KeyPassphrase</ParaName><ParaValue>Pass12345</ParaValue></Instance>
+                <Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP1.PSK1</ParaValue><ParaName>KeyPassphrase</ParaName><ParaValue>$updatedPass</ParaValue></Instance>
+                <Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP2.PSK1</ParaValue><ParaName>KeyPassphrase</ParaName><ParaValue>ghost</ParaValue></Instance>
                 <Instance><ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP5.PSK1</ParaValue><ParaName>KeyPassphrase</ParaName><ParaValue>Pass12345</ParaValue></Instance>
               </OBJ_WLANPSK_ID></ajax_response_xml_root>''');
               return;
@@ -966,6 +1001,34 @@ void main() {
               send('''<ajax_response_xml_root><OBJ_ACCESSDEV_ID>
                 <Instance><ParaName>MACAddress</ParaName><ParaValue>BB:22:33:44:55:66</ParaValue><ParaName>IPAddress</ParaName><ParaValue>192.168.1.25</ParaValue><ParaName>HostName</ParaName><ParaValue>Desktop-PC</ParaValue><ParaName>Port</ParaName><ParaValue>LAN1</ParaValue></Instance>
               </OBJ_ACCESSDEV_ID></ajax_response_xml_root>''');
+              return;
+            case 'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua':
+              if (req.method == 'POST') {
+                savedDnsSource = form['DnsServerSource'] ?? '';
+                savedDns1 = form['DNSServer1'] ?? '';
+                send('<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              send('''<ajax_response_xml_root><OBJ_Br0AndDhcpsHosCfg_ID><Instance>
+                <ParaName>_InstID</ParaName><ParaValue>IGD.LD1</ParaValue>
+                <ParaName>ServerEnable</ParaName><ParaValue>1</ParaValue>
+                <ParaName>IPAddr</ParaName><ParaValue>192.168.1.1</ParaValue>
+                <ParaName>SubMask</ParaName><ParaValue>255.255.255.0</ParaValue>
+                <ParaName>MinAddress</ParaName><ParaValue>192.168.1.2</ParaValue>
+                <ParaName>MaxAddress</ParaName><ParaValue>192.168.1.254</ParaValue>
+                <ParaName>LeaseTime</ParaName><ParaValue>86400</ParaValue>
+                <ParaName>DnsServerSource</ParaName><ParaValue>$savedDnsSource</ParaValue>
+                <ParaName>DNSServer1</ParaName><ParaValue>$savedDns1</ParaValue>
+                <ParaName>DNSServer2</ParaName><ParaValue>0.0.0.0</ParaValue>
+              </Instance></OBJ_Br0AndDhcpsHosCfg_ID></ajax_response_xml_root>''');
+              return;
+            case 'devmgr_restartmgr_lua.lua':
+              if (req.method == 'POST' && form['IF_ACTION'] == 'Restart') {
+                h188Rebooted = true;
+                send('<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              send('<ajax_response_xml_root><IF_ERRORSTR>FAIL</IF_ERRORSTR></ajax_response_xml_root>');
               return;
             default:
               send('<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>');
@@ -985,21 +1048,37 @@ void main() {
       final snap = await client.fetchAll();
       expect(snap.info.model, 'ZTE H188A');
       expect(snap.info.softwareVersion, 'V2.1.1P9N3_VDF');
+      // Disabled ghost AP2 must be hidden; numeric entities decoded cleanly
       expect(snap.wifiNetworks.length, 2);
-      expect(snap.wifiNetworks.first.ssid, 'Vodafone_H188A_2.4G');
+      expect(snap.wifiNetworks.first.ssid, 'My Home-2.4G');
       expect(snap.devices.length, 2);
       expect(snap.devices.any((d) => d.hostname == 'Sherif-Phone' && d.band == '5'), isTrue);
       expect(snap.devices.any((d) => d.hostname == 'Desktop-PC' && d.band == 'lan'), isTrue);
 
-      // Writing SSID must automatically use the discovered `wlanConfig` + `wlan_wlanssidconf_lua.lua`
+      // Save SSID + Password using fresh _sessionTmpToken
       await client.updateWifiSsid(
         id: 'DEV.WIFI.AP1',
         ssid: 'H188A_NewName',
         hidden: false,
         security: 'WPAand11i',
         isolate: false,
+        newPassword: 'NewStrongPass99',
       );
       expect(updatedSsid, 'H188A_NewName');
+      expect(updatedPass, 'NewStrongPass99');
+
+      // Save custom DNS (DnsServerSource=0 for manual DNS on ZTE V9+)
+      await client.updateDns(
+        primaryDns: '1.1.1.1',
+        secondaryDns: '1.0.0.1',
+        useIspDefault: false,
+      );
+      expect(savedDnsSource, '0');
+      expect(savedDns1, '1.1.1.1');
+
+      // Reboot via rebootAndReset + fresh _sessionTmpToken
+      await client.reboot();
+      expect(h188Rebooted, isTrue);
     });
   });
 }

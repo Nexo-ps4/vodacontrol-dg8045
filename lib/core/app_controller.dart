@@ -49,6 +49,8 @@ class AppController extends ChangeNotifier {
   RouterClient? _client;
   RouterSnapshot? _snapshot;
   bool _isBusy = false;
+  bool _prefsLoaded = false;
+  bool get prefsLoaded => _prefsLoaded;
   String? _lastError;
   List<ApiLogEntry> _lastAttemptLogs = const [];
 
@@ -129,8 +131,12 @@ class AppController extends ChangeNotifier {
       _savedModelId = prefs.getString(_kModelId) ?? RouterCatalog.autoId;
       _loadKnownDevicesFromPrefs(prefs);
       await _loadSystemMaterialYouColor();
+      _prefsLoaded = true;
       notifyListeners();
-    } catch (_) {}
+    } catch (_) {
+      _prefsLoaded = true;
+      notifyListeners();
+    }
   }
 
   Future<void> _loadSystemMaterialYouColor() async {

@@ -53,6 +53,8 @@ class ZteH1601pClient implements RouterClient {
   String _wlanSsidTag = 'wlan_wlansssidconf_lua.lua';
   String _wlanRfView = 'wlanBasic';
   String _wlanRfTag = 'wlan_wlanbasicadconf_lua.lua';
+  String _dhcpView = 'lanMgrIpv4';
+  String _dhcpTag = 'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua';
 
   ZteH1601pClient({
     this.timeout = const Duration(seconds: 9),
@@ -235,13 +237,25 @@ class ZteH1601pClient implements RouterClient {
   }
 
   static String _decodeXmlEntities(String s) {
-    return s
-        .replaceAll('&amp;', '&')
+    var out = s
         .replaceAll('&lt;', '<')
         .replaceAll('&gt;', '>')
         .replaceAll('&quot;', '"')
         .replaceAll('&apos;', "'")
         .replaceAll('&#39;', "'");
+    // Decode decimal numeric XML entities (e.g. &#32; &#45; &#95;)
+    if (out.contains('&#')) {
+      out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+        final code = int.tryParse(m.group(1)!);
+        return code != null ? String.fromCharCode(code) : m.group(0)!;
+      });
+      out = out.replaceAllMapped(RegExp(r'&#[xX]([0-9a-fA-F]+);'), (m) {
+        final code = int.tryParse(m.group(1)!, radix: 16);
+        return code != null ? String.fromCharCode(code) : m.group(0)!;
+      });
+    }
+    out = out.replaceAll('&amp;', '&');
+    return unescapeJsHex(out);
   }
 
   static String normalizeMac(String mac) {
@@ -1463,19 +1477,44 @@ class ZteH1601pClient implements RouterClient {
     List<MapEntry<String, String>> fields, {
     bool allowDisconnect = false,
     bool retry = true,
+    bool forceCheckHeader = false,
   }) async {
     final viewHtml = await _primeView(viewTag);
     if (isSessionTimeout(viewHtml) && retry) {
       await _reauthenticate();
-      return await _postMenuData(viewTag, dataTag, fields,
-          allowDisconnect: allowDisconnect, retry: false);
+      return await _postMenuData(
+        viewTag,
+        dataTag,
+        fields,
+        allowDisconnect: allowDisconnect,
+        retry: false,
+        forceCheckHeader: forceCheckHeader,
+      );
     }
+
+    // ZTE V9+ (H188A, H1601P, F670L, F6600P) validates POSTs against the fresh
+    // per-view `_sessionTmpToken` emitted by `menuView`, falling back to `_sessionToken`.
+    final activeToken =
+        _sessionTmpToken.isNotEmpty ? _sessionTmpToken : _sessionToken;
     final allFields = [
       ...fields,
-      MapEntry('_sessionTOKEN', _sessionToken),
+      MapEntry('_sessionTOKEN', activeToken),
     ];
     final formBody = encodeZteForm(allFields);
-    final checkHeader = await _computeCheckHeader(formBody);
+    final shouldSendCheck =
+        forceCheckHeader || _integCheck || _rsaPubKeyPem != null;
+    String? checkHeader;
+    if (shouldSendCheck && useNativeTransport) {
+      try {
+        final digestHex = sha256.convert(utf8.encode(formBody)).toString();
+        checkHeader = await _nativeHttp.invokeMethod<String>('zteRsaEncrypt', {
+          'plaintext': digestHex,
+          'rsaPubKeyPem': _rsaPubKeyPem,
+        });
+      } catch (_) {}
+    } else {
+      checkHeader = await _computeCheckHeader(formBody);
+    }
 
     try {
       final resp = await _rawRequest(
@@ -1488,13 +1527,40 @@ class ZteH1601pClient implements RouterClient {
       if ((isSessionTimeout(resp.body) ||
               (resp.status >= 300 && resp.status < 400)) &&
           retry) {
+        // If we haven't tried sending the RSA Check header yet on Android, try with Check too
+        if (useNativeTransport && !shouldSendCheck) {
+          return await _postMenuData(
+            viewTag,
+            dataTag,
+            fields,
+            allowDisconnect: allowDisconnect,
+            retry: false,
+            forceCheckHeader: true,
+          );
+        }
         await _reauthenticate();
-        return await _postMenuData(viewTag, dataTag, fields,
-            allowDisconnect: allowDisconnect, retry: false);
+        return await _postMenuData(
+          viewTag,
+          dataTag,
+          fields,
+          allowDisconnect: allowDisconnect,
+          retry: false,
+          forceCheckHeader: forceCheckHeader,
+        );
       }
       _inspectShellHtml(resp.body);
       final xmlErr = extractXmlError(resp.body);
       if (xmlErr != null) {
+        if (useNativeTransport && !shouldSendCheck && retry) {
+          return await _postMenuData(
+            viewTag,
+            dataTag,
+            fields,
+            allowDisconnect: allowDisconnect,
+            retry: false,
+            forceCheckHeader: true,
+          );
+        }
         throw RouterException(
           code: RouterErrorCode.rejected,
           messageEn: 'Router rejected change ($xmlErr).',
@@ -1619,10 +1685,9 @@ class ZteH1601pClient implements RouterClient {
       accessState.bandPrefs,
     );
 
-    // 7. LAN DHCP DNS Config
-    final dhcpXml = await _safeGet(
-        'lanMgrIpv4', 'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua');
-    final dns = _parseDns(dhcpXml ?? '', wan);
+    // 7. LAN DHCP DNS Config (dynamic discovery for H188A & H1601P)
+    final dhcpXml = await _fetchDhcpBundle();
+    final dns = _parseDns(dhcpXml, wan);
 
     // 8. QoS & Bandwidth Control Config (Basic, Shaper, Policers, Classification, Queues)
     final qosBasicXml = await _safeGet('qosBasic', 'qos_basic_m.lua');
@@ -1831,12 +1896,93 @@ class ZteH1601pClient implements RouterClient {
     return out;
   }
 
+  Future<String> _fetchDhcpBundle() async {
+    Future<String?> probeDhcpView(String viewTag) async {
+      String viewHtml = '';
+      try {
+        viewHtml = await _primeView(
+          viewTag,
+          customTimeout: const Duration(seconds: 5),
+        );
+      } catch (_) {
+        return null;
+      }
+      if (isSessionTimeout(viewHtml)) return null;
+
+      final advertised = extractAdvertisedLuaTags(viewHtml);
+      final tags = <String>[
+        ...advertised.where((t) {
+          final l = t.toLowerCase();
+          return l.contains('dhcp') || l.contains('lanmgr') || l.contains('dns');
+        }),
+        'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua',
+        'lanmgr_dhcpbasic_lua.lua',
+        'lan_dhcp_lua.lua',
+        'dhcp_basic_lua.lua',
+      ];
+      final seen = <String>{};
+      for (final tag in tags) {
+        if (!seen.add(tag)) continue;
+        final xml = await _fetchDirectData(tag);
+        if (xml != null &&
+            xml.isNotEmpty &&
+            (xml.contains('OBJ_Br0AndDhcpsHosCfg_ID') ||
+                xml.contains('OBJ_LANDNS_ID') ||
+                xml.contains('OBJ_DHCPS_ID') ||
+                xml.contains('DNSServer') ||
+                xml.contains('MinAddress'))) {
+          _dhcpView = viewTag;
+          _dhcpTag = tag;
+          return xml;
+        }
+      }
+      return null;
+    }
+
+    final first = await probeDhcpView(_dhcpView);
+    if (first != null) return first;
+
+    await _ensureMenuTreeDiscovered();
+    final extra = <String>{
+      ..._discoveredMenuViews.where((v) {
+        final l = v.toLowerCase();
+        return l.contains('lanmgr') || l.contains('dhcp') || l.contains('lanipv4');
+      }),
+      'lanMgrIpv4',
+      'lanMgr',
+      'dhcpServer',
+      'lanIpv4',
+      'localNetLan',
+    }..remove(_dhcpView);
+
+    for (final v in extra) {
+      final res = await probeDhcpView(v);
+      if (res != null) return res;
+    }
+    return '';
+  }
+
+  static bool _looksLikeAesBase64(String raw) {
+    final s = raw.trim();
+    if (s.length < 24 || s.length % 4 != 0 || s.contains(' ')) return false;
+    if (!RegExp(r'^[A-Za-z0-9+/]+=*$').hasMatch(s)) return false;
+    try {
+      final bytes = base64Decode(s);
+      return bytes.isNotEmpty && bytes.length % 16 == 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<({List<WifiSsidConfig> configs, List<_ZteSsidRaw> raw})>
       _parseWifiNetworks(String xml, List<_ZteRfRaw> rfList) async {
     final apList = parseXmlObject(xml, 'OBJ_WLANAP_ID');
     final pskList = parseXmlObject(xml, 'OBJ_WLANPSK_ID');
     final encodedFields = extractEncodedFields(xml);
-    final passIsEncoded = encodedFields.contains('KeyPassphrase');
+    final passIsEncoded = encodedFields.contains('KeyPassphrase') ||
+        encodedFields.contains('PreSharedKey');
+    final ssidIsEncoded =
+        encodedFields.contains('ESSID') || encodedFields.contains('SSID');
 
     final pskByAp = <String, Map<String, String>>{};
     for (var i = 0; i < pskList.length; i++) {
@@ -1858,19 +2004,42 @@ class ZteH1601pClient implements RouterClient {
     for (var i = 0; i < apList.length; i++) {
       final ap = apList[i];
       final apId = ap['_InstID'] ?? 'DEV.WIFI.AP${i + 1}';
-      final ssid = ap['ESSID'] ?? '';
-      final enabled = (ap['Enable'] ?? '1') == '1';
-      if (!enabled && ssid.isEmpty && i > 0) continue;
-
       final apNum = _extractApNumber(apId, i + 1);
+      final enabled = (ap['Enable'] ?? '1') == '1';
+
+      // Keep primary 2.4G (AP1) and primary 5G (AP5) always, plus any enabled secondary SSID;
+      // hide unused disabled guest/ISP placeholder SSIDs (AP2..AP4, AP6..AP8).
+      final isPrimarySlot = apNum == 1 || apNum == 5 || i == 0;
+      if (!enabled && !isPrimarySlot) continue;
+
+      final rawSsid =
+          (ap['ESSID'] ?? ap['SSID'] ?? ap['SsidName'] ?? '').trim();
+      String ssid = rawSsid;
+      if (ssidIsEncoded || (_getEncode && _looksLikeAesBase64(rawSsid))) {
+        final dec = await _maybeDecryptField(rawSsid, true);
+        if (dec.isNotEmpty && !dec.contains('\uFFFD')) {
+          ssid = dec.trim();
+        }
+      }
+      final prefix = (ap['ESSIDPrefix'] ?? '').trim();
+      if (prefix.isNotEmpty &&
+          ssid.isNotEmpty &&
+          !ssid.startsWith(prefix) &&
+          ap['ESSIDPrefixEnable'] == '1') {
+        ssid = '$prefix$ssid';
+      }
+
       final is5g = apNum >= 5 ||
           (ap['WLANViewName'] ?? '').contains('RD2') ||
           ssid.toLowerCase().contains('5g');
       final band = is5g ? '5' : '2.4';
 
       final psk = pskByAp[apId] ?? (i < pskList.length ? pskList[i] : const {});
-      final rawPass = psk['KeyPassphrase'] ?? '';
-      final decryptedPass = await _maybeDecryptField(rawPass, passIsEncoded);
+      final rawPass = psk['KeyPassphrase'] ?? psk['PreSharedKey'] ?? '';
+      String decryptedPass = rawPass;
+      if (passIsEncoded || (_getEncode && _looksLikeAesBase64(rawPass))) {
+        decryptedPass = await _maybeDecryptField(rawPass, true);
+      }
 
       final rf = rfList.where((r) => r.band == band).firstOrNull;
       final activeRate = _inferSpeedRateFromRf(rf);
@@ -1888,12 +2057,19 @@ class ZteH1601pClient implements RouterClient {
         band: band,
         maxClients: _asInt(ap['MaxUserNum'], fallback: 32),
         passEncoded: passIsEncoded,
+        ssidEncoded: ssidIsEncoded,
+        rawAp: Map<String, String>.from(ap),
+        rawPsk: Map<String, String>.from(psk),
       ));
 
       configs.add(WifiSsidConfig(
         id: apId,
         band: band,
-        ssid: ssid.isEmpty ? (is5g ? 'Vodafone_VDSL_5G' : 'Vodafone_VDSL') : ssid,
+        ssid: ssid.isEmpty
+            ? (ap['AliasName']?.trim().isNotEmpty == true
+                ? ap['AliasName']!.trim()
+                : (is5g ? 'Wi-Fi 5G' : 'Wi-Fi 2.4G'))
+            : ssid,
         radioEnabled: radioMatch?.enabled ?? true,
         ssidEnabled: enabled,
         hidden: (ap['ESSIDHideEnable'] ?? '0') == '1',
@@ -2092,14 +2268,28 @@ class ZteH1601pClient implements RouterClient {
   DnsConfig _parseDns(String dhcpXml, WanInfo wan) {
     final br = parseXmlObject(dhcpXml, 'OBJ_Br0AndDhcpsHosCfg_ID').firstOrNull;
     final landns = parseXmlObject(dhcpXml, 'OBJ_LANDNS_ID').firstOrNull;
+    final dhcps = parseXmlObject(dhcpXml, 'OBJ_DHCPS_ID').firstOrNull;
+    final fallback = (br == null && landns == null && dhcps == null)
+        ? parseXmlInstances(dhcpXml).firstOrNull
+        : null;
     final merged = <String, String>{
+      ...?fallback,
+      ...?dhcps,
       ...?br,
       ...?landns,
     };
-    _lastDhcpFields = merged;
+    if (merged.isNotEmpty) {
+      _lastDhcpFields = merged;
+    }
 
-    final d1 = merged['DNSServer1'] ?? '';
-    final d2 = merged['DNSServer2'] ?? '';
+    final d1 = merged['DNSServer1'] ??
+        merged['DNSServers1'] ??
+        merged['DnsServer1'] ??
+        '';
+    final d2 = merged['DNSServer2'] ??
+        merged['DNSServers2'] ??
+        merged['DnsServer2'] ??
+        '';
     final wanD1 = wan.dnsServers.isNotEmpty ? wan.dnsServers[0] : '';
     final wanD2 = wan.dnsServers.length > 1 ? wan.dnsServers[1] : '';
 
@@ -2107,10 +2297,10 @@ class ZteH1601pClient implements RouterClient {
       primaryDns: d1.isNotEmpty && d1 != '0.0.0.0' ? d1 : wanD1,
       secondaryDns: d2.isNotEmpty && d2 != '0.0.0.0' ? d2 : wanD2,
       dhcpEnabled: (merged['ServerEnable'] ?? '1') == '1',
-      startIp: merged['MinAddress'] ?? '192.168.1.2',
-      endIp: merged['MaxAddress'] ?? '192.168.1.254',
-      routerLanIp: merged['IPAddr'] ?? '192.168.1.1',
-      endpointUsed: 'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua',
+      startIp: merged['MinAddress'] ?? merged['StartIP'] ?? '192.168.1.2',
+      endIp: merged['MaxAddress'] ?? merged['EndIP'] ?? '192.168.1.254',
+      routerLanIp: merged['IPAddr'] ?? merged['IPAddress'] ?? '192.168.1.1',
+      endpointUsed: _dhcpTag,
     );
   }
 
@@ -2234,40 +2424,100 @@ class ZteH1601pClient implements RouterClient {
     final beacon = security == 'None'
         ? 'None'
         : (security == '11i' ? '11i' : 'WPAand11i');
+    final rawAp = raw?.rawAp ?? const <String, String>{};
+    final rawPsk = raw?.rawPsk ?? const <String, String>{};
 
-    final fields = <MapEntry<String, String>>[
-      const MapEntry('IF_ACTION', 'Apply'),
-      MapEntry('_InstID', id),
-      MapEntry('_InstID_PSK', pskId),
-      const MapEntry('_PSKCONIG', 'Y'),
-      const MapEntry('_WEPCONIG', 'N'),
-      MapEntry('Enable', (ssidEnabled ?? true) ? '1' : '0'),
-      MapEntry('ESSID', ssid.trim()),
-      MapEntry('ESSIDHideEnable', hidden ? '1' : '0'),
-      MapEntry('BeaconType', beacon),
-      const MapEntry('WPAAuthMode', 'PSKAuthentication'),
-      const MapEntry('11iAuthMode', 'PSKAuthentication'),
-      const MapEntry('WPAEncryptType', 'AESEncryption'),
-      const MapEntry('11iEncryptType', 'AESEncryption'),
-      MapEntry('VapIsolationEnable', isolate ? '1' : '0'),
-      MapEntry('MaxUserNum', '${raw?.maxClients ?? 32}'),
-    ];
-
-    if (security != 'None' && newPassword != null && newPassword.isNotEmpty) {
-      final enc = await _maybeEncryptField(
-          newPassword, raw?.passEncoded ?? _setEncode);
-      fields.add(MapEntry('KeyPassphrase', enc.value));
-      if (enc.encodeKey != null) {
-        fields.add(MapEntry('encode', enc.encodeKey!));
+    Future<List<MapEntry<String, String>>> buildSsidFields({
+      required bool encryptPass,
+      required bool encryptSsid,
+    }) async {
+      final cleanSsid = ssid.trim();
+      String? encodeKey;
+      String wireSsid = cleanSsid;
+      if (encryptSsid && useNativeTransport) {
+        final encS = await _maybeEncryptField(cleanSsid, true);
+        wireSsid = encS.value;
+        encodeKey ??= encS.encodeKey;
       }
+
+      final fields = <MapEntry<String, String>>[
+        const MapEntry('IF_ACTION', 'Apply'),
+        MapEntry('_InstID', id),
+        MapEntry('_InstID_PSK', pskId),
+        if ((rawAp['WLANViewName'] ?? '').isNotEmpty)
+          MapEntry('WLANViewName', rawAp['WLANViewName']!),
+        if ((rawAp['AliasName'] ?? '').isNotEmpty)
+          MapEntry('AliasName', rawAp['AliasName']!),
+        const MapEntry('_PSKCONIG', 'Y'),
+        const MapEntry('_WEPCONIG', 'N'),
+        MapEntry('Enable', (ssidEnabled ?? true) ? '1' : '0'),
+        MapEntry('ESSID', wireSsid),
+        if (rawAp.containsKey('ESSIDPrefix'))
+          MapEntry('ESSIDPrefix', rawAp['ESSIDPrefix']!),
+        MapEntry('ESSIDHideEnable', hidden ? '1' : '0'),
+        MapEntry('BeaconType', beacon),
+        MapEntry('WPAAuthMode', rawAp['WPAAuthMode'] ?? 'PSKAuthentication'),
+        MapEntry('11iAuthMode', rawAp['11iAuthMode'] ?? 'PSKAuthentication'),
+        MapEntry('WPAEncryptType', rawAp['WPAEncryptType'] ?? 'AESEncryption'),
+        MapEntry('11iEncryptType', rawAp['11iEncryptType'] ?? 'AESEncryption'),
+        MapEntry('VapIsolationEnable', isolate ? '1' : '0'),
+        MapEntry('MaxUserNum', '${raw?.maxClients ?? 32}'),
+      ];
+
+      if (security != 'None' &&
+          newPassword != null &&
+          newPassword.isNotEmpty) {
+        final keyField = rawPsk.containsKey('PreSharedKey') &&
+                !rawPsk.containsKey('KeyPassphrase')
+            ? 'PreSharedKey'
+            : 'KeyPassphrase';
+        if (encryptPass && useNativeTransport) {
+          final enc = await _maybeEncryptField(newPassword, true);
+          fields.add(MapEntry(keyField, enc.value));
+          encodeKey = enc.encodeKey ?? encodeKey;
+        } else {
+          fields.add(MapEntry(keyField, newPassword));
+        }
+      }
+      if (encodeKey != null && encodeKey.isNotEmpty) {
+        fields.add(MapEntry('encode', encodeKey));
+      }
+      return fields;
     }
 
-    await _postMenuData(
-      _wlanSsidView,
-      _wlanSsidTag,
-      fields,
-      allowDisconnect: true,
-    );
+    final preferEncPass = _setEncode && (raw?.passEncoded ?? true);
+    final preferEncSsid = _setEncode && (raw?.ssidEncoded ?? false);
+
+    try {
+      final fields = await buildSsidFields(
+        encryptPass: preferEncPass,
+        encryptSsid: preferEncSsid,
+      );
+      await _postMenuData(
+        _wlanSsidView,
+        _wlanSsidTag,
+        fields,
+        allowDisconnect: true,
+      );
+    } on RouterException catch (e) {
+      if (e.code != RouterErrorCode.rejected ||
+          !useNativeTransport ||
+          newPassword == null ||
+          newPassword.isEmpty) {
+        rethrow;
+      }
+      // Retry once toggling encryption on KeyPassphrase in case firmware disagrees with commConf
+      final fallbackFields = await buildSsidFields(
+        encryptPass: !preferEncPass,
+        encryptSsid: false,
+      );
+      await _postMenuData(
+        _wlanSsidView,
+        _wlanSsidTag,
+        fallbackFields,
+        allowDisconnect: true,
+      );
+    }
   }
 
   @override
@@ -2569,34 +2819,76 @@ class ZteH1601pClient implements RouterClient {
     required bool useIspDefault,
   }) async {
     if (_lastDhcpFields.isEmpty) {
-      final xml = await _safeGet(
-          'lanMgrIpv4', 'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua');
-      if (xml != null) {
+      final xml = await _fetchDhcpBundle();
+      if (xml.isNotEmpty) {
         _parseDns(xml, const WanInfo());
       }
     }
 
-    final fields = <MapEntry<String, String>>[
-      const MapEntry('IF_ACTION', 'Apply'),
-      MapEntry('_InstID', _lastDhcpFields['_InstID'] ?? 'IGD.LD1'),
-      MapEntry('ServerEnable', _lastDhcpFields['ServerEnable'] ?? '1'),
-      MapEntry('IPAddr', _lastDhcpFields['IPAddr'] ?? '192.168.1.1'),
-      MapEntry('SubMask',
-          _lastDhcpFields['SubMask'] ?? _lastDhcpFields['SubnetMask'] ?? '255.255.255.0'),
-      MapEntry('MinAddress', _lastDhcpFields['MinAddress'] ?? '192.168.1.2'),
-      MapEntry('MaxAddress', _lastDhcpFields['MaxAddress'] ?? '192.168.1.254'),
-      MapEntry('LeaseTime', _lastDhcpFields['LeaseTime'] ?? '86400'),
-      MapEntry('DnsServerSource', useIspDefault ? '0' : '1'),
-      MapEntry('Ipv4DnsOrigin', useIspDefault ? '0' : '1'),
-      MapEntry('DNSServer1', useIspDefault ? '0.0.0.0' : primaryDns.trim()),
-      MapEntry('DNSServer2', useIspDefault ? '0.0.0.0' : secondaryDns.trim()),
-    ];
+    final d1 = useIspDefault ? '0.0.0.0' : primaryDns.trim();
+    final d2 = useIspDefault
+        ? '0.0.0.0'
+        : (secondaryDns.trim().isEmpty ? '0.0.0.0' : secondaryDns.trim());
 
-    await _postMenuData(
-      'lanMgrIpv4',
-      'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua',
-      fields,
-    );
+    List<MapEntry<String, String>> buildDhcpFields({
+      required bool ispIsOne,
+    }) {
+      final srcVal = useIspDefault
+          ? (ispIsOne ? '1' : '0')
+          : (ispIsOne ? '0' : '1');
+      final orig = Map<String, String>.from(_lastDhcpFields);
+      final instId = orig.remove('_InstID') ?? 'IGD.LD1';
+
+      // Determine exact DNS parameter names used by this ZTE firmware
+      final usePluralDns = orig.containsKey('DNSServers1') &&
+          !orig.containsKey('DNSServer1');
+      final dns1Key = usePluralDns ? 'DNSServers1' : 'DNSServer1';
+      final dns2Key = usePluralDns ? 'DNSServers2' : 'DNSServer2';
+
+      // Start with safe read-modify-write defaults + all existing firmware parameters
+      final merged = <String, String>{
+        'ServerEnable': orig['ServerEnable'] ?? '1',
+        'IPAddr': orig['IPAddr'] ?? orig['IPAddress'] ?? '192.168.1.1',
+        'SubMask': orig['SubMask'] ?? orig['SubnetMask'] ?? '255.255.255.0',
+        'MinAddress': orig['MinAddress'] ?? orig['StartIP'] ?? '192.168.1.2',
+        'MaxAddress': orig['MaxAddress'] ?? orig['EndIP'] ?? '192.168.1.254',
+        'LeaseTime': orig['LeaseTime'] ?? '86400',
+        ...orig,
+      };
+      // Remove read-only or conflicting keys before setting DNS overrides
+      merged.remove('IF_ACTION');
+      merged.remove('_sessionTOKEN');
+      merged['DnsServerSource'] = srcVal;
+      if (merged.containsKey('ISPDNS')) merged['ISPDNS'] = srcVal;
+      if (merged.containsKey('Ipv4DnsOrigin')) {
+        merged['Ipv4DnsOrigin'] = useIspDefault ? '0' : '1';
+      }
+      merged[dns1Key] = d1;
+      merged[dns2Key] = d2;
+
+      return [
+        const MapEntry('IF_ACTION', 'Apply'),
+        MapEntry('_InstID', instId),
+        ...merged.entries.map((e) => MapEntry(e.key, e.value)),
+      ];
+    }
+
+    // ZTE V9+ standard (H188A, H388X, H1601P, F670L): DnsServerSource=0 means Manual DNS, 1 means ISP DNS
+    try {
+      await _postMenuData(
+        _dhcpView,
+        _dhcpTag,
+        buildDhcpFields(ispIsOne: true),
+      );
+    } on RouterException catch (e) {
+      if (e.code != RouterErrorCode.rejected) rethrow;
+      // Retry with inverted polarity on firmwares where DnsServerSource=1 means Manual DNS
+      await _postMenuData(
+        _dhcpView,
+        _dhcpTag,
+        buildDhcpFields(ispIsOne: false),
+      );
+    }
   }
 
   @override
@@ -2636,7 +2928,54 @@ class ZteH1601pClient implements RouterClient {
       );
     }
 
-    final accXml = await _getMenuData('accountMgr', 'devauth_accountmgr_lua.lua');
+    String accView = 'accountMgr';
+    String accTag = 'devauth_accountmgr_lua.lua';
+    String accXml = '';
+
+    await _ensureMenuTreeDiscovered();
+    final accViews = <String>{
+      'accountMgr',
+      ..._discoveredMenuViews.where((v) {
+        final l = v.toLowerCase();
+        return l.contains('account') || l.contains('user') || l.contains('usr');
+      }),
+      'usrMgr',
+      'userMgr',
+      'devAccount',
+    };
+
+    for (final v in accViews) {
+      String html = '';
+      try {
+        html = await _primeView(v, customTimeout: const Duration(seconds: 5));
+      } catch (_) {
+        continue;
+      }
+      if (isSessionTimeout(html)) continue;
+      final tags = <String>{
+        ...extractAdvertisedLuaTags(html).where((t) {
+          final l = t.toLowerCase();
+          return l.contains('account') || l.contains('user') || l.contains('auth');
+        }),
+        'devauth_accountmgr_lua.lua',
+        'account_mgr_lua.lua',
+      };
+      for (final t in tags) {
+        final xml = await _fetchDirectData(t);
+        if (xml != null &&
+            (xml.contains('OBJ_USERINFO_ID') || xml.contains('Username'))) {
+          accView = v;
+          accTag = t;
+          accXml = xml;
+          break;
+        }
+      }
+      if (accXml.isNotEmpty) break;
+    }
+
+    if (accXml.isEmpty) {
+      accXml = await _getMenuData(accView, accTag);
+    }
     final users = parseXmlObject(accXml, 'OBJ_USERINFO_ID');
     final encoded = extractEncodedFields(accXml);
     final activeUser = _creds?.username ?? 'vodafone';
@@ -2668,17 +3007,82 @@ class ZteH1601pClient implements RouterClient {
       if (encNew.encodeKey != null) MapEntry('encode', encNew.encodeKey!),
     ];
 
-    await _postMenuData('accountMgr', 'devauth_accountmgr_lua.lua', fields);
+    await _postMenuData(accView, accTag, fields);
   }
 
   @override
   Future<void> reboot() async {
-    await _postMenuData(
+    await _ensureMenuTreeDiscovered();
+    // ZTE V9+ (H188A, H1601P, F670L, F6600P) advertises reboot under `rebootAndReset`
+    // (or `devMgr` / `sysMgr` / `devRestart` on older variants).
+    final candidateViews = <String>{
+      'rebootAndReset',
+      ..._discoveredMenuViews.where((v) {
+        final l = v.toLowerCase();
+        return l.contains('reboot') ||
+            l.contains('restart') ||
+            l.contains('devmgr') ||
+            l.contains('sysmgr');
+      }),
       'devMgr',
-      'devmgr_restartmgr_lua.lua',
-      const [MapEntry('IF_ACTION', 'Restart')],
-      allowDisconnect: true,
-    );
+      'sysMgr',
+      'devRestart',
+      'rebootMgr',
+    };
+
+    String chosenView = 'rebootAndReset';
+    String chosenTag = 'devmgr_restartmgr_lua.lua';
+    bool foundAdvertised = false;
+
+    for (final v in candidateViews) {
+      String html = '';
+      try {
+        html = await _primeView(v, customTimeout: const Duration(seconds: 5));
+      } catch (_) {
+        continue;
+      }
+      if (isSessionTimeout(html)) continue;
+      final adv = extractAdvertisedLuaTags(html);
+      final restartTag = adv
+          .where((t) {
+            final l = t.toLowerCase();
+            return l.contains('restart') || l.contains('reboot');
+          })
+          .firstOrNull;
+      if (restartTag != null) {
+        chosenView = v;
+        chosenTag = restartTag;
+        foundAdvertised = true;
+        break;
+      }
+      if (!foundAdvertised && html.isNotEmpty) {
+        chosenView = v;
+      }
+    }
+
+    try {
+      await _postMenuData(
+        chosenView,
+        chosenTag,
+        const [
+          MapEntry('IF_ACTION', 'Restart'),
+          MapEntry('Btn_restart', ''),
+        ],
+        allowDisconnect: true,
+      );
+    } on RouterException catch (e) {
+      if (e.code != RouterErrorCode.rejected) rethrow;
+      // Fallback for ZTE builds expecting `IF_ACTION=DevRestart` or `devMgr` view
+      await _postMenuData(
+        chosenView == 'devMgr' ? 'rebootAndReset' : 'devMgr',
+        chosenTag,
+        const [
+          MapEntry('IF_ACTION', 'DevRestart'),
+          MapEntry('Btn_restart', ''),
+        ],
+        allowDisconnect: true,
+      );
+    }
     _loggedIn = false;
   }
 
@@ -3508,6 +3912,9 @@ class _ZteSsidRaw {
   final String band;
   final int maxClients;
   final bool passEncoded;
+  final bool ssidEncoded;
+  final Map<String, String> rawAp;
+  final Map<String, String> rawPsk;
 
   const _ZteSsidRaw({
     required this.apId,
@@ -3515,5 +3922,8 @@ class _ZteSsidRaw {
     required this.band,
     required this.maxClients,
     required this.passEncoded,
+    this.ssidEncoded = false,
+    this.rawAp = const {},
+    this.rawPsk = const {},
   });
 }

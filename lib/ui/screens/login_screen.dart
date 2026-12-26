@@ -34,7 +34,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _syncFromPrefs() {
-    if (_syncedPrefs) return;
+    if (_syncedPrefs || !widget.controller.prefsLoaded) return;
     if (_hostCtrl.text == '192.168.1.1' &&
         widget.controller.savedHost != '192.168.1.1') {
       _hostCtrl.text = widget.controller.savedHost;
@@ -47,6 +47,7 @@ class _LoginScreenState extends State<LoginScreen> {
       _passCtrl.text = widget.controller.savedPass;
     }
     _syncedPrefs = true;
+    if (mounted) setState(() {});
   }
 
   @override

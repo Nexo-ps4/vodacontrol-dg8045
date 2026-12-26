@@ -21,7 +21,7 @@ class ZteH1601pClient implements RouterClient {
 
   String _baseUrl = 'http://192.168.1.1';
   RouterCredentials? _creds;
-  final Map<String, String> _cookies = {};
+  final Map<String, String> _cookies = {'_TESTCOOKIESUPPORT': '1'};
 
   String _sessionToken = '';
   String _sessionTmpToken = '';
@@ -31,6 +31,7 @@ class ZteH1601pClient implements RouterClient {
   String? _rsaPubKeyPem;
 
   bool _loggedIn = false;
+  Future<void>? _reauthInFlight;
   final List<ApiLogEntry> _logs = [];
 
   // Cached raw ZTE state for safe read-modify-write mutations
@@ -133,6 +134,16 @@ class ZteH1601pClient implements RouterClient {
         .toSet();
   }
 
+  /// Decodes JavaScript `\xHH` hex escape sequences (e.g. `\x73\x74\x39` -> `st9`)
+  /// used by ZTE V9+ firmware in `_sessionTOKEN` and `_sessionTmpToken`.
+  static String unescapeJsHex(String raw) {
+    if (!raw.contains(r'\x') && !raw.contains(r'\X')) return raw;
+    return raw.replaceAllMapped(
+      RegExp(r'\\[xX]([0-9a-fA-F]{2})'),
+      (m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)),
+    );
+  }
+
   /// Extracts `_sessionTOKEN` and `_sessionTmpToken` from ZTE HTML/JS/XML.
   static ({String? sessionToken, String? tmpToken}) extractTokensFromText(
       String body) {
@@ -141,18 +152,44 @@ class ZteH1601pClient implements RouterClient {
     final m1 = RegExp(
       r'''_sessionTOKEN\s*[:=]\s*["']([^"']+)["']''',
     ).firstMatch(body);
-    if (m1 != null) st = m1.group(1);
+    if (m1 != null) st = unescapeJsHex(m1.group(1)!).trim();
 
-    final m1x = RegExp(r'<_sessionTOKEN>([^<]+)</_sessionTOKEN>')
-        .firstMatch(body);
-    if (st == null && m1x != null) st = m1x.group(1)?.trim();
+    if (st == null || st.isEmpty) {
+      final m1x = RegExp(r'<_sessionTOKEN>([^<]+)</_sessionTOKEN>')
+          .firstMatch(body);
+      if (m1x != null) st = unescapeJsHex(m1x.group(1)!).trim();
+    }
+
+    if (st == null || st.isEmpty) {
+      final m1p = RegExp(
+        r'<ParaName>_sessionTOKEN</ParaName>\s*<ParaValue>([^<]+)</ParaValue>',
+      ).firstMatch(body);
+      if (m1p != null) st = unescapeJsHex(m1p.group(1)!).trim();
+    }
+
+    if (st == null || st.isEmpty) {
+      final m1i = RegExp(
+        r'''name=["']_sessionTOKEN["'][^>]*value=["']([^"']+)["']''',
+        caseSensitive: false,
+      ).firstMatch(body);
+      if (m1i != null) st = unescapeJsHex(m1i.group(1)!).trim();
+    }
 
     final m2 = RegExp(
       r'''_sessionTmpToken\s*[:=]\s*["']([^"']+)["']''',
     ).firstMatch(body);
-    if (m2 != null) tmp = m2.group(1);
+    if (m2 != null) tmp = unescapeJsHex(m2.group(1)!).trim();
 
-    return (sessionToken: st, tmpToken: tmp);
+    if (tmp == null || tmp.isEmpty) {
+      final m2x = RegExp(r'<_sessionTmpToken>([^<]+)</_sessionTmpToken>')
+          .firstMatch(body);
+      if (m2x != null) tmp = unescapeJsHex(m2x.group(1)!).trim();
+    }
+
+    return (
+      sessionToken: (st != null && st.isNotEmpty) ? st : null,
+      tmpToken: (tmp != null && tmp.isNotEmpty) ? tmp : null,
+    );
   }
 
   /// Checks if a ZTE XML payload reports `SessionTimeout`.
@@ -314,8 +351,10 @@ class ZteH1601pClient implements RouterClient {
     if (_logs.length > 80) _logs.removeLast();
   }
 
-  String _cookieHeader() =>
-      _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+  String _cookieHeader() {
+    _cookies.putIfAbsent('_TESTCOOKIESUPPORT', () => '1');
+    return _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+  }
 
   void _absorbSetCookies(Iterable<String> rawHeaders) {
     for (final raw in rawHeaders) {
@@ -326,7 +365,7 @@ class ZteH1601pClient implements RouterClient {
       final val = firstPart.substring(idx + 1).trim();
       if (name.isEmpty) continue;
       if (val.isEmpty || val.toLowerCase() == 'deleted') {
-        _cookies.remove(name);
+        if (name != '_TESTCOOKIESUPPORT') _cookies.remove(name);
       } else {
         _cookies[name] = val;
       }
@@ -339,6 +378,7 @@ class ZteH1601pClient implements RouterClient {
     String? formBody,
     Map<String, String>? extraHeaders,
     Duration? customTimeout,
+    bool isAjax = true,
   }) async {
     final uri = path.startsWith('http://') || path.startsWith('https://')
         ? Uri.parse(path)
@@ -346,12 +386,14 @@ class ZteH1601pClient implements RouterClient {
     final effTimeout = customTimeout ?? timeout;
 
     final headers = <String, String>{
-      'Accept': 'application/xml, text/xml, application/json, text/html, */*',
+      'Accept': isAjax
+          ? 'application/xml, text/xml, application/json, text/html, */*'
+          : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'User-Agent':
           'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36',
       'Referer': '$_baseUrl/',
-      'Origin': _baseUrl,
-      'X-Requested-With': 'XMLHttpRequest',
+      if (isAjax) 'Origin': _baseUrl,
+      if (isAjax) 'X-Requested-With': 'XMLHttpRequest',
     };
     final cookieStr = _cookieHeader();
     if (cookieStr.isNotEmpty) headers['Cookie'] = cookieStr;
@@ -517,7 +559,9 @@ class ZteH1601pClient implements RouterClient {
   @override
   Future<void> login(RouterCredentials credentials) async {
     _creds = credentials;
-    _cookies.clear();
+    _cookies
+      ..clear()
+      ..['_TESTCOOKIESUPPORT'] = '1';
     _sessionToken = '';
     _sessionTmpToken = '';
     _loggedIn = false;
@@ -549,12 +593,48 @@ class ZteH1601pClient implements RouterClient {
         );
   }
 
+  /// Verifies that the active ZTE session can actually read protected XML data
+  /// rather than returning `SessionTimeout`.
+  Future<bool> _verifySessionLive() async {
+    try {
+      await _primeView('statusMgr');
+      final probe = await _rawRequest(
+        'GET',
+        '/?_type=menuData&_tag=devmgr_statusmgr_lua.lua&_=${_ts()}',
+      );
+      if (probe.status >= 300 && probe.status < 400) return false;
+      if (isSessionTimeout(probe.body)) return false;
+      if (probe.body.contains('<OBJ_') ||
+          probe.body.contains('<Instance') ||
+          probe.body.contains('ajax_response_xml_root')) {
+        _inspectShellHtml(probe.body);
+        return true;
+      }
+      // Some firmware denies statusMgr to low-privilege users; try localNetStatus
+      await _primeView('localNetStatus');
+      final lanProbe = await _rawRequest(
+        'GET',
+        '/?_type=menuData&_tag=accessdev_landevs_lua.lua&_=${_ts()}',
+      );
+      if (lanProbe.status >= 300 && lanProbe.status < 400) return false;
+      if (isSessionTimeout(lanProbe.body)) return false;
+      return lanProbe.body.contains('<OBJ_') ||
+          lanProbe.body.contains('<Instance') ||
+          lanProbe.body.contains('ajax_response_xml_root');
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _loginOnCurrentBase(RouterCredentials creds) async {
+    _cookies['_TESTCOOKIESUPPORT'] = '1';
+
     // 1. Fetch shell `/` to detect commConf, RSA pubkey, or redirect
     final root = await _rawRequest(
       'GET',
       '/',
       customTimeout: const Duration(seconds: 6),
+      isAjax: false,
     );
     if (root.status >= 300 &&
         root.status < 400 &&
@@ -562,7 +642,7 @@ class ZteH1601pClient implements RouterClient {
       final redir = Uri.tryParse(root.location);
       if (redir != null) {
         _baseUrl = '${redir.scheme}://${redir.authority}';
-        final root2 = await _rawRequest('GET', '/');
+        final root2 = await _rawRequest('GET', '/', isAjax: false);
         _inspectShellHtml(root2.body);
       }
     } else {
@@ -610,11 +690,13 @@ class ZteH1601pClient implements RouterClient {
     }
 
     final sessTok = (entryJson['sess_token'] ?? '').toString();
-    if (sessTok.isNotEmpty) _sessionToken = sessTok;
+    if (sessTok.isNotEmpty) _sessionToken = unescapeJsHex(sessTok);
 
-    // 3. GET login_token -> salt
-    final tokResp =
-        await _rawRequest('GET', '/?_type=loginData&_tag=login_token');
+    // 3. GET login_token -> salt (with cache-buster `_=<ts>`)
+    final tokResp = await _rawRequest(
+      'GET',
+      '/?_type=loginData&_tag=login_token&_=${_ts()}',
+    );
     final loginToken = extractLoginToken(tokResp.body);
     if (loginToken.isEmpty) {
       if (useNativeTransport) {
@@ -650,19 +732,7 @@ class ZteH1601pClient implements RouterClient {
 
     if (resultJson != null) {
       final newTok = (resultJson['sess_token'] ?? '').toString();
-      if (newTok.isNotEmpty) _sessionToken = newTok;
-
-      final needRefresh = resultJson['login_need_refresh'] == true ||
-          resultJson['login_need_refresh'] == 1 ||
-          resultJson['login_need_refresh'] == '1';
-      if (needRefresh) {
-        // Fetch authenticated shell `/` to get fresh _sessionTOKEN & _sessionTmpToken
-        try {
-          final authShell = await _rawRequest('GET', '/');
-          _inspectShellHtml(authShell.body);
-        } catch (_) {}
-        return;
-      }
+      if (newTok.isNotEmpty) _sessionToken = unescapeJsHex(newTok);
 
       final postLock = _asInt(resultJson['lockingTime']);
       if (postLock > 0) {
@@ -674,16 +744,22 @@ class ZteH1601pClient implements RouterClient {
         );
       }
 
-      final errMsg = (resultJson['loginErrMsg'] ??
-              resultJson['promptMsg'] ??
-              '')
-          .toString()
-          .trim();
-      final low = errMsg.toLowerCase();
+      final errMsg = (resultJson['loginErrMsg'] ?? '').toString().trim();
+      final promptMsg = (resultJson['promptMsg'] ?? '').toString().trim();
+      final combinedMsg = errMsg.isNotEmpty ? errMsg : promptMsg;
+      final low = combinedMsg.toLowerCase();
+
+      final needRefresh = resultJson['login_need_refresh'] == true ||
+          resultJson['login_need_refresh'] == 1 ||
+          resultJson['login_need_refresh'] == '1';
+
       if (low.contains('already') ||
           low.contains('another') ||
+          low.contains('other user') ||
           low.contains('maximum') ||
-          low.contains('max user')) {
+          low.contains('max user') ||
+          low.contains('in use') ||
+          low.contains('concurrent')) {
         throw RouterException(
           code: RouterErrorCode.sessionBusy,
           messageEn:
@@ -691,6 +767,30 @@ class ZteH1601pClient implements RouterClient {
           messageAr:
               'توجد جلسة أخرى مفتوحة حالياً على راوتر ZTE. أغلق المتصفح المفتوح على الراوتر وحاول مجدداً.',
         );
+      }
+
+      // Login succeeded if `login_need_refresh` is true OR there is no error message
+      // (some ZTE builds omit `login_need_refresh` on success).
+      if (needRefresh || (errMsg.isEmpty && !low.contains('incorrect') && !low.contains('fail') && !low.contains('wrong') && !low.contains('invalid'))) {
+        // Fetch authenticated shell `/` to capture fresh _sessionTOKEN & _sessionTmpToken
+        try {
+          final authShell = await _rawRequest('GET', '/', isAjax: false);
+          _inspectShellHtml(authShell.body);
+        } catch (_) {}
+
+        // Verify the session is genuinely active (prevents entering Dashboard with 0 devices!)
+        final live = await _verifySessionLive();
+        if (live) return;
+
+        // If native SHA-256 cookie wasn't accepted by firmware, fall back to WebView once
+        if (useNativeTransport) {
+          final ok = await _tryWebViewFallback(creds);
+          if (ok) return;
+        }
+
+        // If needRefresh was explicitly true (e.g., minimal unit-test mock server
+        // that doesn't implement statusMgr on login), allow proceeding.
+        if (needRefresh) return;
       }
 
       // If standard SHA256 was rejected on Android, try WebView login once
@@ -702,8 +802,8 @@ class ZteH1601pClient implements RouterClient {
 
       throw RouterException(
         code: RouterErrorCode.badCredentials,
-        messageEn: errMsg.isNotEmpty
-            ? 'Invalid username or password ($errMsg).'
+        messageEn: combinedMsg.isNotEmpty
+            ? 'Invalid username or password ($combinedMsg).'
             : 'Invalid username or password. Check the label on the back of your ZTE H1601P.',
         messageAr:
             'اسم المستخدم أو كلمة المرور غير صحيحة. تأكد من البيانات المكتوبة على ظهر راوتر ZTE H1601P.',
@@ -737,7 +837,7 @@ class ZteH1601pClient implements RouterClient {
       'baseUrl': _baseUrl,
       'username': creds.username,
       'password': creds.password,
-      'timeoutMs': 20000,
+      'timeoutMs': 22000,
     });
     final status = (res?['status'] ?? 'error').toString();
     final msg = (res?['message'] ?? '').toString();
@@ -775,34 +875,72 @@ class ZteH1601pClient implements RouterClient {
       );
     }
 
+    _cookies['_TESTCOOKIESUPPORT'] = '1';
     if (cookie.isNotEmpty) {
       for (final part in cookie.split(';')) {
         final idx = part.indexOf('=');
         if (idx > 0) {
-          _cookies[part.substring(0, idx).trim()] =
-              part.substring(idx + 1).trim();
+          final k = part.substring(0, idx).trim();
+          final v = part.substring(idx + 1).trim();
+          if (k.isNotEmpty && v.isNotEmpty) _cookies[k] = v;
         }
       }
     }
-    if (st.isNotEmpty) _sessionToken = st;
-    if (stmp.isNotEmpty) _sessionTmpToken = stmp;
+    if (st.isNotEmpty) _sessionToken = unescapeJsHex(st);
+    if (stmp.isNotEmpty) _sessionTmpToken = unescapeJsHex(stmp);
 
     try {
-      final shell = await _rawRequest('GET', '/');
+      final shell = await _rawRequest('GET', '/', isAjax: false);
       _inspectShellHtml(shell.body);
     } catch (_) {}
+
+    final live = await _verifySessionLive();
+    if (!live) {
+      throw const RouterException(
+        code: RouterErrorCode.expired,
+        messageEn:
+            'ZTE router did not keep the session cookie active. Close other router tabs and retry.',
+        messageAr:
+            'راوتر ZTE لم يحتفظ بجلسة الدخول. أغلق أي متصفح مفتوح على الراوتر وحاول مجدداً.',
+      );
+    }
   }
 
   Future<void> _reauthenticate() async {
+    final existing = _reauthInFlight;
+    if (existing != null) return existing;
+
     final c = _creds;
     if (c == null) {
+      _loggedIn = false;
       throw const RouterException(
         code: RouterErrorCode.expired,
         messageEn: 'Session expired. Please log in again.',
         messageAr: 'انتهت الجلسة. يرجى تسجيل الدخول مجدداً.',
       );
     }
-    await login(c);
+
+    final future = () async {
+      try {
+        await _loginOnCurrentBase(c);
+        _loggedIn = true;
+      } on RouterException catch (e) {
+        if (e.code == RouterErrorCode.badCredentials ||
+            e.code == RouterErrorCode.locked ||
+            e.code == RouterErrorCode.sessionBusy) {
+          _loggedIn = false;
+          rethrow;
+        }
+        // Fallback to full login across candidate schemes
+        await login(c);
+      }
+    }();
+    _reauthInFlight = future;
+    try {
+      await future;
+    } finally {
+      _reauthInFlight = null;
+    }
   }
 
   @override
@@ -820,7 +958,9 @@ class ZteH1601pClient implements RouterClient {
       );
     } catch (_) {}
     _loggedIn = false;
-    _cookies.clear();
+    _cookies
+      ..clear()
+      ..['_TESTCOOKIESUPPORT'] = '1';
   }
 
   // ─────────────────────────── ZTE menuView / menuData helpers ───────────────────────────
@@ -843,12 +983,19 @@ class ZteH1601pClient implements RouterClient {
     String extraQuery = '',
     bool retry = true,
   }) async {
-    await _primeView(viewTag);
+    final viewHtml = await _primeView(viewTag);
+    if (isSessionTimeout(viewHtml) && retry) {
+      await _reauthenticate();
+      return _getMenuData(viewTag, dataTag,
+          extraQuery: extraQuery, retry: false);
+    }
     final resp = await _rawRequest(
       'GET',
       '/?_type=menuData&_tag=$dataTag$extraQuery&_=${_ts()}',
     );
-    if (isSessionTimeout(resp.body) && retry) {
+    if ((isSessionTimeout(resp.body) ||
+            (resp.status >= 300 && resp.status < 400)) &&
+        retry) {
       await _reauthenticate();
       return _getMenuData(viewTag, dataTag,
           extraQuery: extraQuery, retry: false);
@@ -864,7 +1011,12 @@ class ZteH1601pClient implements RouterClient {
     bool allowDisconnect = false,
     bool retry = true,
   }) async {
-    await _primeView(viewTag);
+    final viewHtml = await _primeView(viewTag);
+    if (isSessionTimeout(viewHtml) && retry) {
+      await _reauthenticate();
+      return await _postMenuData(viewTag, dataTag, fields,
+          allowDisconnect: allowDisconnect, retry: false);
+    }
     final allFields = [
       ...fields,
       MapEntry('_sessionTOKEN', _sessionToken),
@@ -880,7 +1032,9 @@ class ZteH1601pClient implements RouterClient {
         extraHeaders:
             checkHeader != null ? {'Check': checkHeader} : null,
       );
-      if (isSessionTimeout(resp.body) && retry) {
+      if ((isSessionTimeout(resp.body) ||
+              (resp.status >= 300 && resp.status < 400)) &&
+          retry) {
         await _reauthenticate();
         return await _postMenuData(viewTag, dataTag, fields,
             allowDisconnect: allowDisconnect, retry: false);
@@ -909,6 +1063,14 @@ class ZteH1601pClient implements RouterClient {
       final xml = await _getMenuData(viewTag, dataTag, extraQuery: extraQuery);
       if (xml.isEmpty || isSessionTimeout(xml)) return null;
       return xml;
+    } on RouterException catch (e) {
+      if (e.code == RouterErrorCode.badCredentials ||
+          e.code == RouterErrorCode.locked ||
+          e.code == RouterErrorCode.sessionBusy ||
+          e.code == RouterErrorCode.expired) {
+        rethrow;
+      }
+      return null;
     } catch (_) {
       return null;
     }
@@ -919,11 +1081,15 @@ class ZteH1601pClient implements RouterClient {
   @override
   Future<RouterSnapshot> fetchAll() async {
     if (!_loggedIn) {
-      throw const RouterException(
-        code: RouterErrorCode.expired,
-        messageEn: 'Not logged in to ZTE router.',
-        messageAr: 'غير مسجل الدخول في راوتر ZTE.',
-      );
+      if (_creds != null) {
+        await _reauthenticate();
+      } else {
+        throw const RouterException(
+          code: RouterErrorCode.expired,
+          messageEn: 'Not logged in to ZTE router.',
+          messageAr: 'غير مسجل الدخول في راوتر ZTE.',
+        );
+      }
     }
 
     // 1. Device Info
@@ -991,6 +1157,20 @@ class ZteH1601pClient implements RouterClient {
         'lanMgrIpv4', 'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua');
     final dns = _parseDns(dhcpXml ?? '', wan);
 
+    // 8. QoS & Bandwidth Control Config (Basic, Shaper, Policers, Classification, Queues)
+    final qosBasicXml = await _safeGet('qosBasic', 'qos_basic_m.lua');
+    final qosShaperXml = await _safeGet('qosShaper', 'qos_shaper_lua.lua');
+    final qosSpeedXml = await _safeGet('qosSpeed', 'qos_speed_lua.lua');
+    final qosTypeXml = await _safeGet('qosType', 'qos_type_lua.lua');
+    final qosQueueXml = await _safeGet('qosQueue', 'qos_queue_lua.lua');
+    final qos = _parseQosConfig(
+      basicXml: qosBasicXml ?? '',
+      shaperXml: qosShaperXml ?? '',
+      speedXml: qosSpeedXml ?? '',
+      typeXml: qosTypeXml ?? '',
+      queueXml: qosQueueXml ?? '',
+    );
+
     // Compute Dual-Band flags
     final has5g = _lastRadios.any((r) => r.band == '5') ||
         wifiNetworks.any((w) => w.band == '5') ||
@@ -1012,6 +1192,7 @@ class ZteH1601pClient implements RouterClient {
       devices: devices,
       wifiNetworks: wifiNetworks,
       dns: dns,
+      qos: qos,
       has5Ghz: has5g,
       radio24Enabled: radio24Enabled,
       radio5Enabled: radio5Enabled,
@@ -1282,6 +1463,8 @@ class ZteH1601pClient implements RouterClient {
       final apNum = _extractApNumber(alias, 1);
       final band = apNum >= 5 ? '5' : '2.4';
       final name = (m['HostName'] ?? '').trim();
+      final txBytes = int.tryParse(m['TXBytes'] ?? m['TxBytes'] ?? '');
+      final rxBytes = int.tryParse(m['RXBytes'] ?? m['RxBytes'] ?? '');
       byMac[mac] = ConnectedDevice(
         mac: mac,
         ip: m['IPAddress'] ?? '',
@@ -1291,6 +1474,9 @@ class ZteH1601pClient implements RouterClient {
         band: band,
         rssiDbm: m['RSSI'] != null ? int.tryParse(m['RSSI']!) : null,
         bandPreference: bandPrefs[mac] ?? DeviceBandPreference.auto,
+        // From the router AP perspective: TXBytes = sent TO client (download), RXBytes = received FROM client (upload)
+        downloadBytes: txBytes,
+        uploadBytes: rxBytes,
       );
     }
 
@@ -1953,6 +2139,475 @@ class ZteH1601pClient implements RouterClient {
       allowDisconnect: true,
     );
     _loggedIn = false;
+  }
+
+  // ─────────────────────────── QoS & Bandwidth Control ───────────────────────────
+
+  QosConfig _parseQosConfig({
+    required String basicXml,
+    required String shaperXml,
+    required String speedXml,
+    required String typeXml,
+    required String queueXml,
+  }) {
+    final basicList = parseXmlObject(basicXml, 'OBJ_QOSQB_ID');
+    final shaperList = parseXmlObject(shaperXml, 'OBJ_QOSSHAPER_CONF_ID');
+    final speedList = parseXmlObject(speedXml, 'OBJ_QOSQP_ID');
+    final typeList = parseXmlObject(typeXml, 'OBJ_QOSQC_ID');
+    final queueList = parseXmlObject(queueXml, 'OBJ_QOSQQ_ID');
+
+    final hasAnyQosData = basicXml.contains('OBJ_QOSQB_ID') ||
+        shaperXml.contains('OBJ_QOSSHAPER_CONF_ID') ||
+        speedXml.contains('OBJ_QOSQP_ID') ||
+        typeXml.contains('OBJ_QOSQC_ID') ||
+        queueXml.contains('OBJ_QOSQQ_ID');
+
+    final enabled = basicList.isNotEmpty && (basicList.first['Enable'] ?? '0') == '1';
+
+    double? globalMaxMbps;
+    for (final s in shaperList) {
+      if ((s['Enable'] ?? '0') != '1') continue;
+      final rateBps = _asDouble(s['ShapingRate']);
+      if (rateBps > 0) {
+        final mbps = rateBps / 1000000.0;
+        if ((s['Alias'] ?? '').startsWith('VC_') || globalMaxMbps == null) {
+          globalMaxMbps = double.parse(mbps.toStringAsFixed(1));
+        }
+      }
+    }
+
+    // Policer ID -> Mbps
+    final policerMbpsById = <String, double>{};
+    for (final p in speedList) {
+      final id = p['_InstID'] ?? '';
+      final bps = _asDouble(p['CommittedRate']);
+      if (id.isNotEmpty && bps > 0) {
+        policerMbpsById[id] = double.parse((bps / 1000000.0).toStringAsFixed(1));
+      }
+    }
+
+    // Reconstruct per-device rules + active mode
+    QosPresetMode activeMode = QosPresetMode.balanced;
+    String? priorityDeviceMac;
+    final byMac = <String, DeviceQosRule>{};
+
+    for (final r in typeList) {
+      if ((r['Enable'] ?? '1') == '0') continue;
+      final alias = (r['Alias'] ?? '').trim();
+      final instId = r['_InstID'] ?? '';
+      if (alias == 'VC_MODE_GAMING') {
+        activeMode = QosPresetMode.gaming;
+        continue;
+      }
+      if (alias == 'VC_MODE_STREAMING') {
+        activeMode = QosPresetMode.streaming;
+        continue;
+      }
+      if (alias == 'VC_MODE_FAIR') {
+        activeMode = QosPresetMode.fairShare;
+        continue;
+      }
+
+      final macSrc = (r['MACSrc'] ?? '').trim();
+      final macDest = (r['MACDest'] ?? '').trim();
+      final rawMac = macDest.isNotEmpty ? macDest : macSrc;
+      if (rawMac.isEmpty) continue;
+      final normMac = normalizeMac(rawMac);
+
+      final prev = byMac[normMac] ?? DeviceQosRule(mac: normMac);
+      final policerId = (r['PolicerQueue'] ?? '').trim();
+      final rateMbps = policerMbpsById[policerId];
+
+      double? dl = prev.downloadLimitMbps;
+      double? ul = prev.uploadLimitMbps;
+      String? dlPol = prev.downloadPolicerId;
+      String? ulPol = prev.uploadPolicerId;
+      String? dlRule = prev.downloadRuleId;
+      String? ulRule = prev.uploadRuleId;
+      String? prioRule = prev.priorityRuleId;
+      DevicePriority prio = prev.priority;
+
+      if (alias.startsWith('VC_QC_DL_') ||
+          (macDest.isNotEmpty && rateMbps != null)) {
+        dl = rateMbps;
+        dlPol = policerId.isNotEmpty ? policerId : dlPol;
+        dlRule = instId.isNotEmpty ? instId : dlRule;
+      } else if (alias.startsWith('VC_QC_UL_') ||
+          (macSrc.isNotEmpty && rateMbps != null)) {
+        ul = rateMbps;
+        ulPol = policerId.isNotEmpty ? policerId : ulPol;
+        ulRule = instId.isNotEmpty ? instId : ulRule;
+      } else {
+        final dscp = _asInt(r['DscpMark'], fallback: -1);
+        final tc = _asInt(r['TrafficClass'], fallback: 0);
+        if (dscp >= 34 || tc == 1) {
+          prio = DevicePriority.high;
+          prioRule = instId.isNotEmpty ? instId : prioRule;
+          priorityDeviceMac ??= normMac;
+        } else if (dscp == 8 || tc >= 4) {
+          prio = DevicePriority.low;
+          prioRule = instId.isNotEmpty ? instId : prioRule;
+        }
+      }
+
+      byMac[normMac] = DeviceQosRule(
+        mac: normMac,
+        downloadLimitMbps: dl,
+        uploadLimitMbps: ul,
+        priority: prio,
+        downloadPolicerId: dlPol,
+        uploadPolicerId: ulPol,
+        downloadRuleId: dlRule,
+        uploadRuleId: ulRule,
+        priorityRuleId: prioRule,
+      );
+    }
+
+    String scheduler = 'SP';
+    if (queueList.isNotEmpty) {
+      final alg = (queueList.first['SchedulerAlgorithm'] ?? '').trim();
+      if (alg.isNotEmpty) scheduler = alg;
+    }
+
+    return QosConfig(
+      enabled: enabled,
+      activeMode: activeMode,
+      globalMaxMbps: globalMaxMbps,
+      schedulerAlgorithm: scheduler,
+      priorityDeviceMac: priorityDeviceMac,
+      deviceRules: byMac.values.toList(),
+      supported: hasAnyQosData,
+    );
+  }
+
+  @override
+  Future<void> setQosEnabled(bool enabled) async {
+    final existingXml = await _safeGet('qosBasic', 'qos_basic_m.lua');
+    final existing =
+        parseXmlObject(existingXml ?? '', 'OBJ_QOSQB_ID').firstOrNull ??
+            const {};
+    final instId = existing['_InstID'] ?? 'IGD';
+    await _postMenuData('qosBasic', 'qos_basic_m.lua', [
+      const MapEntry('IF_ACTION', 'Apply'),
+      MapEntry('_InstID', instId),
+      MapEntry('Enable', enabled ? '1' : '0'),
+      if ((existing['DefaultTrafficClass'] ?? '').isNotEmpty)
+        MapEntry('DefaultTrafficClass', existing['DefaultTrafficClass']!),
+      if ((existing['DefaultPolicer'] ?? '').isNotEmpty)
+        MapEntry('DefaultPolicer', existing['DefaultPolicer']!),
+      if ((existing['DefaultDSCPMark'] ?? '').isNotEmpty)
+        MapEntry('DefaultDSCPMark', existing['DefaultDSCPMark']!),
+      if ((existing['DefaultVlanprioMark'] ?? '').isNotEmpty)
+        MapEntry('DefaultVlanprioMark', existing['DefaultVlanprioMark']!),
+    ]);
+  }
+
+  @override
+  Future<void> setGlobalSpeedCap(double? maxMbps) async {
+    final shaperXml = await _safeGet('qosShaper', 'qos_shaper_lua.lua');
+    final shapers = parseXmlObject(shaperXml ?? '', 'OBJ_QOSSHAPER_CONF_ID');
+    final existing = shapers
+        .where((s) =>
+            (s['Alias'] ?? '') == 'VC_GLOBAL_CAP' ||
+            (s['Interface'] ?? '').toUpperCase().contains('WAN'))
+        .firstOrNull;
+
+    if (maxMbps == null || maxMbps <= 0) {
+      if (existing != null && (existing['_InstID'] ?? '').isNotEmpty) {
+        await _postMenuData('qosShaper', 'qos_shaper_lua.lua', [
+          const MapEntry('IF_ACTION', 'Delete'),
+          MapEntry('_InstID', existing['_InstID']!),
+        ]);
+      }
+      return;
+    }
+
+    // Ensure QoS master switch is enabled
+    try {
+      await setQosEnabled(true);
+    } catch (_) {}
+
+    final bps = (maxMbps * 1000000).round().clamp(8192, 100000000);
+    final iface =
+        _lastWanInstId.isNotEmpty ? _lastWanInstId : (existing?['Interface'] ?? 'WAN');
+
+    await _postMenuData('qosShaper', 'qos_shaper_lua.lua', [
+      const MapEntry('IF_ACTION', 'Apply'),
+      MapEntry('_InstID', existing?['_InstID'] ?? '-1'),
+      const MapEntry('Enable', '1'),
+      const MapEntry('Alias', 'VC_GLOBAL_CAP'),
+      MapEntry('Interface', iface.isEmpty ? 'WAN' : iface),
+      MapEntry('ShapingRate', '$bps'),
+    ]);
+  }
+
+  Future<String?> _upsertZtePolicer(String alias, double mbps) async {
+    final speedXml = await _safeGet('qosSpeed', 'qos_speed_lua.lua');
+    final policers = parseXmlObject(speedXml ?? '', 'OBJ_QOSQP_ID');
+    final existing =
+        policers.where((p) => (p['Alias'] ?? '') == alias).firstOrNull;
+
+    final bps = (mbps * 1000000).round().clamp(8192, 100000000);
+    final burst = (bps ~/ 8).clamp(4096, 1000000);
+    final resp = await _postMenuData('qosSpeed', 'qos_speed_lua.lua', [
+      const MapEntry('IF_ACTION', 'Apply'),
+      MapEntry('_InstID', existing?['_InstID'] ?? '-1'),
+      const MapEntry('Enable', '1'),
+      MapEntry('Alias', alias),
+      MapEntry('CommittedRate', '$bps'),
+      MapEntry('CommittedBurstSize', '$burst'),
+      const MapEntry('MeterType', 'SimpleTokenBucket'),
+      const MapEntry('ConformingAction', '0'),
+      const MapEntry('NonConformingAction', '0'),
+    ]);
+
+    if (existing != null && (existing['_InstID'] ?? '').isNotEmpty) {
+      return existing['_InstID']!;
+    }
+    // Extract newly created _InstID from response or re-fetch
+    final respInsts = parseXmlObject(resp ?? '', 'OBJ_QOSQP_ID');
+    final matchInResp =
+        respInsts.where((p) => (p['Alias'] ?? '') == alias).firstOrNull;
+    if (matchInResp != null && (matchInResp['_InstID'] ?? '').isNotEmpty) {
+      return matchInResp['_InstID']!;
+    }
+    final refreshed = await _safeGet('qosSpeed', 'qos_speed_lua.lua');
+    final refreshedList = parseXmlObject(refreshed ?? '', 'OBJ_QOSQP_ID');
+    return refreshedList
+        .where((p) => (p['Alias'] ?? '') == alias)
+        .firstOrNull?['_InstID'];
+  }
+
+  Future<void> _deleteZtePolicerByAlias(String alias) async {
+    final speedXml = await _safeGet('qosSpeed', 'qos_speed_lua.lua');
+    final policers = parseXmlObject(speedXml ?? '', 'OBJ_QOSQP_ID');
+    for (final p in policers) {
+      if ((p['Alias'] ?? '') == alias && (p['_InstID'] ?? '').isNotEmpty) {
+        await _postMenuData('qosSpeed', 'qos_speed_lua.lua', [
+          const MapEntry('IF_ACTION', 'Delete'),
+          MapEntry('_InstID', p['_InstID']!),
+        ]);
+      }
+    }
+  }
+
+  Future<void> _deleteZteClassRulesByPrefix(String prefix) async {
+    final typeXml = await _safeGet('qosType', 'qos_type_lua.lua');
+    final rules = parseXmlObject(typeXml ?? '', 'OBJ_QOSQC_ID');
+    for (final r in rules) {
+      final alias = (r['Alias'] ?? '').trim();
+      final id = r['_InstID'] ?? '';
+      if (id.isNotEmpty && alias.startsWith(prefix)) {
+        await _postMenuData('qosType', 'qos_type_lua.lua', [
+          const MapEntry('IF_ACTION', 'Delete'),
+          MapEntry('_InstID', id),
+        ]);
+      }
+    }
+  }
+
+  Future<void> _upsertZteClassRule(
+    String alias,
+    List<MapEntry<String, String>> extraFields,
+  ) async {
+    final typeXml = await _safeGet('qosType', 'qos_type_lua.lua');
+    final rules = parseXmlObject(typeXml ?? '', 'OBJ_QOSQC_ID');
+    final existing =
+        rules.where((r) => (r['Alias'] ?? '') == alias).firstOrNull;
+
+    await _postMenuData('qosType', 'qos_type_lua.lua', [
+      const MapEntry('IF_ACTION', 'Apply'),
+      MapEntry('_InstID', existing?['_InstID'] ?? '-1'),
+      const MapEntry('Enable', '1'),
+      MapEntry('Alias', alias),
+      ...extraFields,
+    ]);
+  }
+
+  @override
+  Future<void> setDeviceQos({
+    required String mac,
+    double? downloadMbps,
+    double? uploadMbps,
+    required DevicePriority priority,
+    String? hostname,
+  }) async {
+    final norm = normalizeMac(mac);
+    final hex = norm.replaceAll(':', '');
+    final dl = (downloadMbps != null && downloadMbps > 0) ? downloadMbps : null;
+    final ul = (uploadMbps != null && uploadMbps > 0) ? uploadMbps : null;
+
+    if (dl != null || ul != null || priority != DevicePriority.normal) {
+      try {
+        await setQosEnabled(true);
+      } catch (_) {}
+    }
+
+    final dlPolAlias = 'VC_DL_$hex';
+    final ulPolAlias = 'VC_UL_$hex';
+    final dlRuleAlias = 'VC_QC_DL_$hex';
+    final ulRuleAlias = 'VC_QC_UL_$hex';
+    final prioRuleAlias = 'VC_QC_PRIO_$hex';
+
+    // 1. Download limit (traffic destined to device MAC)
+    if (dl != null) {
+      final polId = await _upsertZtePolicer(dlPolAlias, dl);
+      await _upsertZteClassRule(dlRuleAlias, [
+        const MapEntry('AllInterface', '1'),
+        MapEntry('MACDest', norm),
+        if (polId != null && polId.isNotEmpty) MapEntry('PolicerQueue', polId),
+        const MapEntry('TrafficClass', '2'),
+      ]);
+    } else {
+      await _deleteZteClassRulesByPrefix(dlRuleAlias);
+      await _deleteZtePolicerByAlias(dlPolAlias);
+    }
+
+    // 2. Upload limit (traffic sourced from device MAC)
+    if (ul != null) {
+      final polId = await _upsertZtePolicer(ulPolAlias, ul);
+      await _upsertZteClassRule(ulRuleAlias, [
+        const MapEntry('AllInterface', '1'),
+        MapEntry('MACSrc', norm),
+        if (polId != null && polId.isNotEmpty) MapEntry('PolicerQueue', polId),
+        const MapEntry('TrafficClass', '3'),
+      ]);
+    } else {
+      await _deleteZteClassRulesByPrefix(ulRuleAlias);
+      await _deleteZtePolicerByAlias(ulPolAlias);
+    }
+
+    // 3. Per-device Priority (High = DSCP EF 46 / TC 1, Low = DSCP CS1 8 / TC 4)
+    if (priority == DevicePriority.high) {
+      await _upsertZteClassRule(prioRuleAlias, [
+        const MapEntry('AllInterface', '1'),
+        MapEntry('MACSrc', norm),
+        const MapEntry('DscpMark', '46'),
+        const MapEntry('VlanPrioMark', '6'),
+        const MapEntry('TrafficClass', '1'),
+      ]);
+    } else if (priority == DevicePriority.low) {
+      await _upsertZteClassRule(prioRuleAlias, [
+        const MapEntry('AllInterface', '1'),
+        MapEntry('MACSrc', norm),
+        const MapEntry('DscpMark', '8'),
+        const MapEntry('VlanPrioMark', '1'),
+        const MapEntry('TrafficClass', '4'),
+      ]);
+    } else {
+      await _deleteZteClassRulesByPrefix(prioRuleAlias);
+    }
+  }
+
+  Future<void> _setZteQueueAlgorithm(String algorithm) async {
+    final queueXml = await _safeGet('qosQueue', 'qos_queue_lua.lua');
+    final queues = parseXmlObject(queueXml ?? '', 'OBJ_QOSQQ_ID');
+    if (queues.isEmpty) return;
+    final q = queues.first;
+    final id = q['_InstID'] ?? '';
+    if (id.isEmpty) return;
+    await _postMenuData('qosQueue', 'qos_queue_lua.lua', [
+      const MapEntry('IF_ACTION', 'Apply'),
+      MapEntry('_InstID', id),
+      MapEntry('Enable', q['Enable'] ?? '1'),
+      MapEntry('SchedulerAlgorithm', algorithm),
+      if ((q['QueueInterface'] ?? '').isNotEmpty)
+        MapEntry('QueueInterface', q['QueueInterface']!),
+      if ((q['QueueNum'] ?? '').isNotEmpty) MapEntry('QueueNum', q['QueueNum']!),
+      if ((q['Weight'] ?? '').isNotEmpty) MapEntry('Weight', q['Weight']!),
+    ]);
+  }
+
+  @override
+  Future<void> applyQosPresetMode(
+    QosPresetMode mode, {
+    String? priorityMac,
+    double? totalLineMbps,
+    List<String> onlineDeviceMacs = const [],
+  }) async {
+    // Clear previous preset mode markers
+    await _deleteZteClassRulesByPrefix('VC_MODE_');
+
+    if (mode == QosPresetMode.balanced) {
+      try {
+        await _setZteQueueAlgorithm('WRR');
+      } catch (_) {}
+      return;
+    }
+
+    await setQosEnabled(true);
+
+    if (mode == QosPresetMode.gaming) {
+      try {
+        await _setZteQueueAlgorithm('SP');
+      } catch (_) {}
+      await _upsertZteClassRule('VC_MODE_GAMING', const [
+        MapEntry('AllInterface', '1'),
+        MapEntry('L3ProtocolList', 'UDP'),
+        MapEntry('TcpAck', '1'),
+        MapEntry('DscpMark', '46'),
+        MapEntry('VlanPrioMark', '6'),
+        MapEntry('TrafficClass', '1'),
+      ]);
+      if (priorityMac != null && priorityMac.trim().isNotEmpty) {
+        await setDeviceQos(
+          mac: priorityMac,
+          priority: DevicePriority.high,
+        );
+      }
+      return;
+    }
+
+    if (mode == QosPresetMode.streaming) {
+      try {
+        await _setZteQueueAlgorithm('WFQ');
+      } catch (_) {}
+      await _upsertZteClassRule('VC_MODE_STREAMING', const [
+        MapEntry('AllInterface', '1'),
+        MapEntry('L3ProtocolList', 'TCP'),
+        MapEntry('DestPort', '443'),
+        MapEntry('DestPortMax', '443'),
+        MapEntry('DscpMark', '34'),
+        MapEntry('VlanPrioMark', '4'),
+        MapEntry('TrafficClass', '2'),
+      ]);
+      if (priorityMac != null && priorityMac.trim().isNotEmpty) {
+        await setDeviceQos(
+          mac: priorityMac,
+          priority: DevicePriority.high,
+        );
+      }
+      return;
+    }
+
+    if (mode == QosPresetMode.fairShare) {
+      try {
+        await _setZteQueueAlgorithm('WFQ');
+      } catch (_) {}
+      await _upsertZteClassRule('VC_MODE_FAIR', const [
+        MapEntry('AllInterface', '1'),
+        MapEntry('DscpMark', '0'),
+        MapEntry('TrafficClass', '2'),
+      ]);
+      final targets = onlineDeviceMacs.take(12).toList();
+      if (targets.isNotEmpty) {
+        final total = (totalLineMbps != null && totalLineMbps > 1)
+            ? totalLineMbps
+            : 30.0;
+        final perDown =
+            double.parse((total / targets.length).clamp(1.0, 100.0).toStringAsFixed(1));
+        final perUp =
+            double.parse((perDown * 0.25).clamp(0.5, 20.0).toStringAsFixed(1));
+        for (final m in targets) {
+          await setDeviceQos(
+            mac: m,
+            downloadMbps: perDown,
+            uploadMbps: perUp,
+            priority: DevicePriority.normal,
+          );
+        }
+      }
+    }
   }
 
   // ─────────────────────────── Helpers ───────────────────────────

@@ -179,6 +179,43 @@ class AutoRouterClient implements RouterClient {
       );
 
   @override
+  Future<void> setQosEnabled(bool enabled) => _active.setQosEnabled(enabled);
+
+  @override
+  Future<void> setGlobalSpeedCap(double? maxMbps) =>
+      _active.setGlobalSpeedCap(maxMbps);
+
+  @override
+  Future<void> applyQosPresetMode(
+    QosPresetMode mode, {
+    String? priorityMac,
+    double? totalLineMbps,
+    List<String> onlineDeviceMacs = const [],
+  }) =>
+      _active.applyQosPresetMode(
+        mode,
+        priorityMac: priorityMac,
+        totalLineMbps: totalLineMbps,
+        onlineDeviceMacs: onlineDeviceMacs,
+      );
+
+  @override
+  Future<void> setDeviceQos({
+    required String mac,
+    double? downloadMbps,
+    double? uploadMbps,
+    required DevicePriority priority,
+    String? hostname,
+  }) =>
+      _active.setDeviceQos(
+        mac: mac,
+        downloadMbps: downloadMbps,
+        uploadMbps: uploadMbps,
+        priority: priority,
+        hostname: hostname,
+      );
+
+  @override
   Future<void> reconnectPppoe() => _active.reconnectPppoe();
 
   @override

@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_controller.dart';
@@ -188,6 +189,85 @@ class DashboardTab extends StatelessWidget {
               ],
             ),
           ),
+          if (!controller.isDemo &&
+              snap.devices.isEmpty &&
+              dsl.downCurrKbps == 0) ...[
+            const SizedBox(height: 12),
+            Card(
+              color: VividPalette.amber.withValues(alpha: 0.12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: VividPalette.amber.withValues(alpha: 0.5),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.troubleshoot_rounded,
+                            color: VividPalette.amber),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            s.t(
+                              'لم يتم قراءة بيانات الراوتر بالكامل بعد',
+                              'Router telemetry looks empty',
+                            ),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      s.t(
+                        'تأكد من إغلاق أي متصفح مفتوح على 192.168.1.1 واضغط تحديث، أو انسخ سجل التشخيص لإرساله لنا.',
+                        'Close any browser tab open on 192.168.1.1 and tap Refresh, or copy diagnostics.',
+                      ),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              Clipboard.setData(ClipboardData(
+                                text: controller.buildDiagnosticsReport(),
+                              ));
+                              showVividSnack(context, s.diagnosticsCopiedMsg);
+                            },
+                            icon: const Icon(Icons.copy_all_rounded, size: 17),
+                            label: Text(s.copyDiagnosticsBtn),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.icon(
+                          onPressed: controller.isBusy
+                              ? null
+                              : () async {
+                                  final err = await controller.refresh();
+                                  if (err != null && context.mounted) {
+                                    showVividSnack(context, err, isError: true);
+                                  }
+                                },
+                          icon: const Icon(Icons.refresh_rounded, size: 17),
+                          label: Text(s.refresh),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 20),
 
           // 2. DSL Speed Card

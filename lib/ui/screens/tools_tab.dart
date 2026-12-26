@@ -177,6 +177,51 @@ class _ToolsTabState extends State<ToolsTab> {
                 activeTrackColor: VividPalette.crimson,
                 onChanged: (_) => c.toggleTheme(),
               ),
+              const Divider(height: 1),
+              SwitchListTile.adaptive(
+                secondary: const Icon(
+                  Icons.notifications_active_rounded,
+                  color: VividPalette.crimson,
+                ),
+                title: Text(s.alarmToggleTitle,
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text(s.alarmToggleSub,
+                    style: const TextStyle(fontSize: 12)),
+                value: c.alarmEnabled,
+                activeTrackColor: VividPalette.crimson,
+                onChanged: c.setAlarmEnabled,
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => c.playAlarmSound(),
+                        icon: const Icon(Icons.volume_up_rounded, size: 17),
+                        label: Text(s.testAlarmBtn,
+                            style: const TextStyle(fontSize: 12.5)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          await c.resetKnownDevices();
+                          if (context.mounted) {
+                            showVividSnack(context, s.resetKnownDoneMsg);
+                          }
+                        },
+                        icon: const Icon(Icons.verified_user_rounded, size: 17),
+                        label: Text(s.resetKnownBtn,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),

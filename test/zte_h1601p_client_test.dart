@@ -41,6 +41,18 @@ void main() {
       expect(list[0]['ESSID'], 'Vodafone_VDSL');
       expect(list[1]['ESSID'], 'Vodafone_VDSL_5G');
     });
+
+    test('extractTokensFromText decodes ZTE JS hex escape sequences', () {
+      const html = r'''
+        <script>
+          var _sessionTOKEN = "\x74\x6f\x6b\x31\x32\x33";
+          var _sessionTmpToken = "\x73\x74\x39\x38\x37";
+        </script>
+      ''';
+      final tk = ZteH1601pClient.extractTokensFromText(html);
+      expect(tk.sessionToken, 'tok123');
+      expect(tk.tmpToken, 'st987');
+    });
   });
 
   group('ZteH1601pClient & AutoRouterClient end-to-end against mock ZTE H1601P', () {
@@ -57,6 +69,12 @@ void main() {
     var blockedMacs = <String>[];
     var aclPolicies = <String, String>{};
     var macRules = <Map<String, String>>[];
+    var qosEnabled = '0';
+    var qosScheduler = 'SP';
+    var qosShapers = <Map<String, String>>[];
+    var qosPolicers = <Map<String, String>>[];
+    var qosClassRules = <Map<String, String>>[];
+    var sawTestCookie = false;
     var rebootCalled = false;
     var simulateLocked = false;
 
@@ -75,6 +93,12 @@ void main() {
         'DEV.WIFI.AP5': 'Disabled',
       };
       macRules = [];
+      qosEnabled = '0';
+      qosScheduler = 'SP';
+      qosShapers = [];
+      qosPolicers = [];
+      qosClassRules = [];
+      sawTestCookie = false;
       rebootCalled = false;
       simulateLocked = false;
 
@@ -87,6 +111,10 @@ void main() {
           ZteH1601pClient.computeLoginHash(validPass, loginSalt);
 
       server.listen((HttpRequest req) async {
+        final cookieHdr = req.headers.value(HttpHeaders.cookieHeader) ?? '';
+        if (cookieHdr.contains('_TESTCOOKIESUPPORT=1')) {
+          sawTestCookie = true;
+        }
         final type = req.uri.queryParameters['_type'] ?? '';
         final tag = req.uri.queryParameters['_tag'] ?? '';
         final body = await utf8.decoder.bind(req).join();
@@ -314,6 +342,8 @@ void main() {
 <ParaName>IPAddress</ParaName><ParaValue>192.168.1.22</ParaValue>
 <ParaName>MACAddress</ParaName><ParaValue>11:22:33:44:55:66</ParaValue>
 <ParaName>RSSI</ParaName><ParaValue>-52</ParaValue>
+<ParaName>TXBytes</ParaName><ParaValue>2500000000</ParaValue>
+<ParaName>RXBytes</ParaName><ParaValue>300000000</ParaValue>
 </Instance></OBJ_WLAN_AD_ID></ajax_response_xml_root>''');
               return;
 
@@ -411,6 +441,139 @@ void main() {
 </Instance></OBJ_Br0AndDhcpsHosCfg_ID></ajax_response_xml_root>''');
               return;
 
+            case 'qos_basic_m.lua':
+              if (req.method == 'POST') {
+                qosEnabled = form['Enable'] ?? qosEnabled;
+                sendText(
+                    '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              sendText('''<ajax_response_xml_root><OBJ_QOSQB_ID><Instance>
+<ParaName>_InstID</ParaName><ParaValue>IGD</ParaValue>
+<ParaName>Enable</ParaName><ParaValue>$qosEnabled</ParaValue>
+</Instance></OBJ_QOSQB_ID></ajax_response_xml_root>''');
+              return;
+
+            case 'qos_shaper_lua.lua':
+              if (req.method == 'POST') {
+                if (form['IF_ACTION'] == 'Delete') {
+                  qosShapers.removeWhere((s) => s['_InstID'] == form['_InstID']);
+                } else {
+                  final id = (form['_InstID'] ?? '-1') == '-1'
+                      ? 'IGD.SHP${DateTime.now().microsecondsSinceEpoch}'
+                      : form['_InstID']!;
+                  qosShapers.removeWhere((s) => s['_InstID'] == id);
+                  qosShapers.add({
+                    '_InstID': id,
+                    'Enable': form['Enable'] ?? '1',
+                    'Alias': form['Alias'] ?? '',
+                    'Interface': form['Interface'] ?? 'WAN',
+                    'ShapingRate': form['ShapingRate'] ?? '0',
+                  });
+                }
+                sendText(
+                    '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              final shpXml = qosShapers
+                  .map((s) => '<Instance>'
+                      '<ParaName>_InstID</ParaName><ParaValue>${s['_InstID']}</ParaValue>'
+                      '<ParaName>Enable</ParaName><ParaValue>${s['Enable']}</ParaValue>'
+                      '<ParaName>Alias</ParaName><ParaValue>${s['Alias']}</ParaValue>'
+                      '<ParaName>Interface</ParaName><ParaValue>${s['Interface']}</ParaValue>'
+                      '<ParaName>ShapingRate</ParaName><ParaValue>${s['ShapingRate']}</ParaValue>'
+                      '</Instance>')
+                  .join();
+              sendText(
+                  '<ajax_response_xml_root><OBJ_QOSSHAPER_CONF_ID>$shpXml</OBJ_QOSSHAPER_CONF_ID></ajax_response_xml_root>');
+              return;
+
+            case 'qos_speed_lua.lua':
+              if (req.method == 'POST') {
+                if (form['IF_ACTION'] == 'Delete') {
+                  qosPolicers.removeWhere((p) => p['_InstID'] == form['_InstID']);
+                } else {
+                  final id = (form['_InstID'] ?? '-1') == '-1'
+                      ? 'IGD.POL${DateTime.now().microsecondsSinceEpoch}'
+                      : form['_InstID']!;
+                  qosPolicers.removeWhere((p) => p['_InstID'] == id);
+                  qosPolicers.add({
+                    '_InstID': id,
+                    'Enable': form['Enable'] ?? '1',
+                    'Alias': form['Alias'] ?? '',
+                    'CommittedRate': form['CommittedRate'] ?? '0',
+                  });
+                }
+                sendText(
+                    '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              final polXml = qosPolicers
+                  .map((p) => '<Instance>'
+                      '<ParaName>_InstID</ParaName><ParaValue>${p['_InstID']}</ParaValue>'
+                      '<ParaName>Enable</ParaName><ParaValue>${p['Enable']}</ParaValue>'
+                      '<ParaName>Alias</ParaName><ParaValue>${p['Alias']}</ParaValue>'
+                      '<ParaName>CommittedRate</ParaName><ParaValue>${p['CommittedRate']}</ParaValue>'
+                      '</Instance>')
+                  .join();
+              sendText(
+                  '<ajax_response_xml_root><OBJ_QOSQP_ID>$polXml</OBJ_QOSQP_ID></ajax_response_xml_root>');
+              return;
+
+            case 'qos_type_lua.lua':
+              if (req.method == 'POST') {
+                if (form['IF_ACTION'] == 'Delete') {
+                  qosClassRules.removeWhere((r) => r['_InstID'] == form['_InstID']);
+                } else {
+                  final id = (form['_InstID'] ?? '-1') == '-1'
+                      ? 'IGD.QC${DateTime.now().microsecondsSinceEpoch}'
+                      : form['_InstID']!;
+                  qosClassRules.removeWhere((r) => r['_InstID'] == id);
+                  qosClassRules.add({
+                    '_InstID': id,
+                    'Enable': form['Enable'] ?? '1',
+                    'Alias': form['Alias'] ?? '',
+                    'MACSrc': form['MACSrc'] ?? '',
+                    'MACDest': form['MACDest'] ?? '',
+                    'DscpMark': form['DscpMark'] ?? '-1',
+                    'TrafficClass': form['TrafficClass'] ?? '',
+                    'PolicerQueue': form['PolicerQueue'] ?? '',
+                  });
+                }
+                sendText(
+                    '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              final qcXml = qosClassRules
+                  .map((r) => '<Instance>'
+                      '<ParaName>_InstID</ParaName><ParaValue>${r['_InstID']}</ParaValue>'
+                      '<ParaName>Enable</ParaName><ParaValue>${r['Enable']}</ParaValue>'
+                      '<ParaName>Alias</ParaName><ParaValue>${r['Alias']}</ParaValue>'
+                      '<ParaName>MACSrc</ParaName><ParaValue>${r['MACSrc']}</ParaValue>'
+                      '<ParaName>MACDest</ParaName><ParaValue>${r['MACDest']}</ParaValue>'
+                      '<ParaName>DscpMark</ParaName><ParaValue>${r['DscpMark']}</ParaValue>'
+                      '<ParaName>TrafficClass</ParaName><ParaValue>${r['TrafficClass']}</ParaValue>'
+                      '<ParaName>PolicerQueue</ParaName><ParaValue>${r['PolicerQueue']}</ParaValue>'
+                      '</Instance>')
+                  .join();
+              sendText(
+                  '<ajax_response_xml_root><OBJ_QOSQC_ID>$qcXml</OBJ_QOSQC_ID></ajax_response_xml_root>');
+              return;
+
+            case 'qos_queue_lua.lua':
+              if (req.method == 'POST') {
+                qosScheduler = form['SchedulerAlgorithm'] ?? qosScheduler;
+                sendText(
+                    '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              sendText('''<ajax_response_xml_root><OBJ_QOSQQ_ID><Instance>
+<ParaName>_InstID</ParaName><ParaValue>IGD.Q1</ParaValue>
+<ParaName>Enable</ParaName><ParaValue>1</ParaValue>
+<ParaName>SchedulerAlgorithm</ParaName><ParaValue>$qosScheduler</ParaValue>
+</Instance></OBJ_QOSQQ_ID></ajax_response_xml_root>''');
+              return;
+
             case 'devmgr_restartmgr_lua.lua':
               rebootCalled = true;
               sendText(
@@ -439,6 +602,7 @@ void main() {
         password: 'kYR2hSSc',
         routerModel: RouterModel.auto,
       ));
+      expect(sawTestCookie, isTrue);
 
       final snap = await client.fetchAll();
       expect(snap.info.model, 'ZTE ZXHN H1601P');
@@ -458,8 +622,10 @@ void main() {
       expect(snap.wifi5?.width, '80');
       expect(snap.wifi5?.channel, 36);
       expect(snap.devices.length, 2);
-      expect(snap.devices.any((d) => d.hostname == 'Pixel-9-Pro' && d.band == '5'),
-          isTrue);
+      final pixel = snap.devices.firstWhere((d) => d.hostname == 'Pixel-9-Pro');
+      expect(pixel.band, '5');
+      expect(pixel.downloadBytes, 2500000000);
+      expect(pixel.uploadBytes, 300000000);
       expect(snap.devices.any((d) => d.hostname == 'PS5-LivingRoom' && d.band == 'lan'),
           isTrue);
 
@@ -529,6 +695,41 @@ void main() {
           .firstWhere((d) => d.mac == '11:22:33:44:55:66');
       expect(devAuto.blocked, isFalse);
       expect(devAuto.bandPreference, DeviceBandPreference.auto);
+
+      // 3c. Full QoS Suite: Global cap, Per-device DL/UL/Priority, Gaming & Fair Share
+      await client.setGlobalSpeedCap(20.0);
+      await client.setDeviceQos(
+        mac: '11:22:33:44:55:66',
+        downloadMbps: 8.0,
+        uploadMbps: 2.0,
+        priority: DevicePriority.high,
+      );
+      await client.applyQosPresetMode(
+        QosPresetMode.gaming,
+        priorityMac: 'AA:BB:CC:11:22:33',
+      );
+      final snapQos = await client.fetchAll();
+      expect(snapQos.qos.enabled, isTrue);
+      expect(snapQos.qos.globalMaxMbps, closeTo(20.0, 0.1));
+      expect(snapQos.qos.activeMode, QosPresetMode.gaming);
+      expect(snapQos.qos.schedulerAlgorithm, 'SP');
+      final pixelQos = snapQos.qos.ruleForMac('11:22:33:44:55:66');
+      expect(pixelQos?.downloadLimitMbps, closeTo(8.0, 0.1));
+      expect(pixelQos?.uploadLimitMbps, closeTo(2.0, 0.1));
+      expect(pixelQos?.priority, DevicePriority.high);
+
+      await client.applyQosPresetMode(
+        QosPresetMode.fairShare,
+        totalLineMbps: 20.0,
+        onlineDeviceMacs: ['11:22:33:44:55:66', 'AA:BB:CC:11:22:33'],
+      );
+      final snapFair = await client.fetchAll();
+      expect(snapFair.qos.activeMode, QosPresetMode.fairShare);
+      expect(snapFair.qos.schedulerAlgorithm, 'WFQ');
+      expect(
+        snapFair.qos.ruleForMac('AA:BB:CC:11:22:33')?.downloadLimitMbps,
+        closeTo(10.0, 0.1),
+      );
 
       // 4. Update DNS
       await client.updateDns(

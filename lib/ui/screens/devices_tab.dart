@@ -4,9 +4,12 @@ import 'package:flutter/services.dart';
 import '../../core/app_controller.dart';
 import '../../core/theme.dart';
 import '../../models/router_models.dart';
+import '../widgets/device_qos_sheet.dart';
 import '../widgets/vivid_widgets.dart';
 
 enum _DeviceFilter { all, online, blocked, wifi, lan }
+
+enum _DeviceSort { standard, usage, newest }
 
 class DevicesTab extends StatefulWidget {
   final AppController controller;
@@ -20,6 +23,7 @@ class DevicesTab extends StatefulWidget {
 class _DevicesTabState extends State<DevicesTab> {
   final _searchCtrl = TextEditingController();
   _DeviceFilter _filter = _DeviceFilter.all;
+  _DeviceSort _sort = _DeviceSort.standard;
 
   @override
   void dispose() {
@@ -250,12 +254,91 @@ class _DevicesTabState extends State<DevicesTab> {
           d.mac.toLowerCase().contains(query);
     }).toList();
 
+    if (_sort == _DeviceSort.usage) {
+      filtered.sort((a, b) => b.totalBytes.compareTo(a.totalBytes));
+    } else if (_sort == _DeviceSort.newest) {
+      filtered.sort((a, b) {
+        final ta = a.firstSeen?.millisecondsSinceEpoch ?? 0;
+        final tb = b.firstSeen?.millisecondsSinceEpoch ?? 0;
+        return tb.compareTo(ta);
+      });
+    } else {
+      filtered.sort((a, b) {
+        if (a.isNewDevice != b.isNewDevice) return a.isNewDevice ? -1 : 1;
+        return 0;
+      });
+    }
+
+    final newDevices = widget.controller.unacknowledgedNewDevices;
+
     return RefreshIndicator(
       color: VividPalette.crimson,
       onRefresh: () async => widget.controller.refresh(),
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
         children: [
+          // 0. Vivid New Device Intruder Alert Banner
+          if (newDevices.isNotEmpty) ...[
+            VividGradientCard(
+              gradient: VividPalette.heroGradient,
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.22),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.notifications_active_rounded,
+                        color: Colors.white, size: 22),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.intruderAlarmTitle,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                        Text(
+                          newDevices.map((d) => d.displayName).join(', '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.9),
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: widget.controller.acknowledgeAllNewDevices,
+                    style: TextButton.styleFrom(
+                      backgroundColor: Colors.white.withValues(alpha: 0.22),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
+                    ),
+                    child: Text(
+                      s.trustAllBtn,
+                      style: const TextStyle(
+                          fontSize: 11.5, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+
           // Top Summary Strip + Manual Block Button
           Row(
             children: [
@@ -295,6 +378,13 @@ class _DevicesTabState extends State<DevicesTab> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 14),
+
+          // Top Data Consumers & Live Speed Monitor Card
+          _TopConsumersCard(
+            devices: snap.devices,
+            controller: widget.controller,
           ),
           const SizedBox(height: 14),
 
@@ -357,6 +447,34 @@ class _DevicesTabState extends State<DevicesTab> {
               ],
             ),
           ),
+          const SizedBox(height: 8),
+
+          // Sort Chips (Default / Top Usage / Newest Added)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _FilterChipItem(
+                  label: s.sortDefault,
+                  selected: _sort == _DeviceSort.standard,
+                  color: VividPalette.cyan,
+                  onTap: () => setState(() => _sort = _DeviceSort.standard),
+                ),
+                _FilterChipItem(
+                  label: s.sortByUsage,
+                  selected: _sort == _DeviceSort.usage,
+                  color: VividPalette.amber,
+                  onTap: () => setState(() => _sort = _DeviceSort.usage),
+                ),
+                _FilterChipItem(
+                  label: s.sortByNewest,
+                  selected: _sort == _DeviceSort.newest,
+                  color: VividPalette.violet,
+                  onTap: () => setState(() => _sort = _DeviceSort.newest),
+                ),
+              ],
+            ),
+          ),
           const SizedBox(height: 14),
 
           if (filtered.isEmpty)
@@ -375,19 +493,31 @@ class _DevicesTabState extends State<DevicesTab> {
               ),
             )
           else
-            ...filtered.map((device) => _DeviceCard(
-                  device: device,
-                  icon: _iconForDevice(device),
+            ...filtered.map((device) {
+              final qosRule = snap.qos.ruleForMac(device.mac);
+              return _DeviceCard(
+                device: device,
+                qosRule: qosRule,
+                icon: _iconForDevice(device),
+                controller: widget.controller,
+                showBandLock: snap.has5Ghz && device.band != 'lan',
+                onToggleBlock: () => _toggleBlock(device),
+                onSchedule: () => _openScheduleDialog(device),
+                onSpeedPriority: () => showDeviceQosSheet(
+                  context: context,
                   controller: widget.controller,
-                  showBandLock: snap.has5Ghz && device.band != 'lan',
-                  onToggleBlock: () => _toggleBlock(device),
-                  onSchedule: () => _openScheduleDialog(device),
-                  onSelectBand: (pref) => _setBandPreference(device, pref),
-                  onCopyMac: () {
-                    Clipboard.setData(ClipboardData(text: device.mac));
-                    showVividSnack(context, '${s.copiedMsg}: ${device.mac}');
-                  },
-                )),
+                  device: device,
+                  existingRule: qosRule,
+                ),
+                onSelectBand: (pref) => _setBandPreference(device, pref),
+                onTrustNew: () =>
+                    widget.controller.acknowledgeDevice(device.mac),
+                onCopyMac: () {
+                  Clipboard.setData(ClipboardData(text: device.mac));
+                  showVividSnack(context, '${s.copiedMsg}: ${device.mac}');
+                },
+              );
+            }),
         ],
       ),
     );
@@ -481,36 +611,50 @@ class _FilterChipItem extends StatelessWidget {
 
 class _DeviceCard extends StatelessWidget {
   final ConnectedDevice device;
+  final DeviceQosRule? qosRule;
   final IconData icon;
   final AppController controller;
   final bool showBandLock;
   final VoidCallback onToggleBlock;
   final VoidCallback onSchedule;
+  final VoidCallback onSpeedPriority;
   final ValueChanged<DeviceBandPreference> onSelectBand;
+  final VoidCallback onTrustNew;
   final VoidCallback onCopyMac;
 
   const _DeviceCard({
     required this.device,
+    required this.qosRule,
     required this.icon,
     required this.controller,
     required this.showBandLock,
     required this.onToggleBlock,
     required this.onSchedule,
+    required this.onSpeedPriority,
     required this.onSelectBand,
+    required this.onTrustNew,
     required this.onCopyMac,
   });
 
   @override
   Widget build(BuildContext context) {
     final s = controller.strings;
-    final accent = device.blocked
-        ? VividPalette.rose
-        : device.online
-            ? VividPalette.emerald
-            : Colors.grey;
+    final accent = device.isNewDevice
+        ? VividPalette.crimson
+        : device.blocked
+            ? VividPalette.rose
+            : device.online
+                ? VividPalette.emerald
+                : Colors.grey;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
+      shape: device.isNewDevice
+          ? RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(22),
+              side: const BorderSide(color: VividPalette.crimson, width: 1.6),
+            )
+          : null,
       child: Padding(
         padding: const EdgeInsets.all(15),
         child: Column(
@@ -545,6 +689,15 @@ class _DeviceCard extends StatelessWidget {
                               ),
                             ),
                           ),
+                          if (device.isNewDevice) ...[
+                            const SizedBox(width: 6),
+                            VividBadge(
+                              label: s.newBadge,
+                              color: VividPalette.crimson,
+                              icon: Icons.notifications_active_rounded,
+                            ),
+                          ],
+                          const SizedBox(width: 6),
                           SignalBars(
                             bars: device.signalBars,
                             isLan: device.band == 'lan',
@@ -596,13 +749,162 @@ class _DeviceCard extends StatelessWidget {
                             ),
                         ],
                       ),
+                      if (device.firstSeen != null) ...[
+                        const SizedBox(height: 5),
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.calendar_today_rounded,
+                              size: 11.5,
+                              color: device.isNewDevice
+                                  ? VividPalette.amber
+                                  : Theme.of(context)
+                                      .colorScheme
+                                      .onSurface
+                                      .withValues(alpha: 0.55),
+                            ),
+                            const SizedBox(width: 5),
+                            Expanded(
+                              child: Text(
+                                '${s.firstSeenLabel}: ${ConnectedDevice.formatDateTime(device.firstSeen!)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: device.isNewDevice
+                                      ? FontWeight.w800
+                                      : FontWeight.w600,
+                                  color: device.isNewDevice
+                                      ? VividPalette.amber
+                                      : Theme.of(context)
+                                          .colorScheme
+                                          .onSurface
+                                          .withValues(alpha: 0.62),
+                                ),
+                              ),
+                            ),
+                            if (device.isNewDevice)
+                              InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: onTrustNew,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: VividPalette.emerald
+                                        .withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                        color: VividPalette.emerald
+                                            .withValues(alpha: 0.5)),
+                                  ),
+                                  child: Text(
+                                    s.trustDeviceBtn,
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: VividPalette.emerald,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
               ],
             ),
+            if (device.hasTrafficStats) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: VividPalette.amber.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                      color: VividPalette.amber.withValues(alpha: 0.25)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.data_usage_rounded,
+                        size: 15, color: VividPalette.amber),
+                    const SizedBox(width: 6),
+                    Text(
+                      '↓ ${ConnectedDevice.formatBytes(device.downloadBytes ?? 0)}',
+                      textDirection: TextDirection.ltr,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        color: VividPalette.emerald,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      '↑ ${ConnectedDevice.formatBytes(device.uploadBytes ?? 0)}',
+                      textDirection: TextDirection.ltr,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: VividPalette.cyan,
+                      ),
+                    ),
+                    const Spacer(),
+                    if ((device.liveKbps ?? 0) > 0.1)
+                      VividBadge(
+                        label: ConnectedDevice.formatLiveRate(device.liveKbps!),
+                        color: VividPalette.amber,
+                        icon: Icons.bolt_rounded,
+                      ),
+                  ],
+                ),
+              ),
+            ],
+            if (qosRule != null && qosRule!.isCustomized) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  if (qosRule!.priority == DevicePriority.high)
+                    VividBadge(
+                      label: s.qosPrioHigh,
+                      color: VividPalette.crimson,
+                      icon: Icons.rocket_launch_rounded,
+                    ),
+                  if (qosRule!.priority == DevicePriority.low)
+                    VividBadge(
+                      label: s.qosPrioLow,
+                      color: VividPalette.amber,
+                      icon: Icons.south_rounded,
+                    ),
+                  if (qosRule!.downloadLimitMbps != null &&
+                      qosRule!.downloadLimitMbps! > 0)
+                    VividBadge(
+                      label:
+                          '↓ ${qosRule!.downloadLimitMbps!.toStringAsFixed(qosRule!.downloadLimitMbps == qosRule!.downloadLimitMbps!.roundToDouble() ? 0 : 1)} Mbps',
+                      color: VividPalette.emerald,
+                      icon: Icons.speed_rounded,
+                    ),
+                  if (qosRule!.uploadLimitMbps != null &&
+                      qosRule!.uploadLimitMbps! > 0)
+                    VividBadge(
+                      label:
+                          '↑ ${qosRule!.uploadLimitMbps!.toStringAsFixed(qosRule!.uploadLimitMbps == qosRule!.uploadLimitMbps!.roundToDouble() ? 0 : 1)} Mbps',
+                      color: VividPalette.cyan,
+                      icon: Icons.upload_rounded,
+                    ),
+                ],
+              ),
+            ],
             const SizedBox(height: 12),
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              alignment: WrapAlignment.spaceBetween,
               children: [
                 VividBadge(
                   label: device.blocked
@@ -620,7 +922,27 @@ class _DeviceCard extends StatelessWidget {
                           ? VividPalette.cyan
                           : Colors.grey,
                 ),
-                const Spacer(),
+                OutlinedButton.icon(
+                  onPressed: controller.isBusy ? null : onSpeedPriority,
+                  style: OutlinedButton.styleFrom(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    side: BorderSide(
+                        color: VividPalette.amber.withValues(alpha: 0.65)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                  icon: const Icon(Icons.speed_rounded,
+                      size: 16, color: VividPalette.amber),
+                  label: Text(
+                    s.qosDeviceSpeedBtn,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: VividPalette.amber,
+                    ),
+                  ),
+                ),
                 OutlinedButton.icon(
                   onPressed: controller.isBusy ? null : onSchedule,
                   style: OutlinedButton.styleFrom(
@@ -642,7 +964,6 @@ class _DeviceCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
                 FilledButton.icon(
                   onPressed: controller.isBusy ? null : onToggleBlock,
                   style: FilledButton.styleFrom(
@@ -789,6 +1110,185 @@ class _DeviceBandPill extends StatelessWidget {
             fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
             color: selected ? color : null,
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TopConsumersCard extends StatelessWidget {
+  final List<ConnectedDevice> devices;
+  final AppController controller;
+
+  const _TopConsumersCard({
+    required this.devices,
+    required this.controller,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final s = controller.strings;
+    final withStats = devices.where((d) => d.hasTrafficStats && d.totalBytes > 0).toList()
+      ..sort((a, b) => b.totalBytes.compareTo(a.totalBytes));
+    final top = withStats.take(4).toList();
+    final totalAll =
+        withStats.fold<int>(0, (sum, d) => sum + d.totalBytes);
+    final isLive = controller.liveMonitorEnabled;
+
+    const barColors = [
+      VividPalette.crimson,
+      VividPalette.amber,
+      VividPalette.cyan,
+      VividPalette.violet,
+    ];
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(15),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.leaderboard_rounded,
+                    color: VividPalette.amber, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    s.topConsumersTitle,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 14.5,
+                    ),
+                  ),
+                ),
+                InkWell(
+                  borderRadius: BorderRadius.circular(99),
+                  onTap: controller.toggleLiveMonitor,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: (isLive ? VividPalette.emerald : VividPalette.cyan)
+                          .withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(99),
+                      border: Border.all(
+                        color:
+                            (isLive ? VividPalette.emerald : VividPalette.cyan)
+                                .withValues(alpha: 0.5),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          isLive
+                              ? Icons.sensors_rounded
+                              : Icons.play_arrow_rounded,
+                          size: 14,
+                          color: isLive
+                              ? VividPalette.emerald
+                              : VividPalette.cyan,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          isLive ? s.liveMonitorActive : s.liveMonitorBtn,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: isLive
+                                ? VividPalette.emerald
+                                : VividPalette.cyan,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (top.isEmpty)
+              Text(
+                s.usageNoteSingleBand,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context)
+                      .colorScheme
+                      .onSurface
+                      .withValues(alpha: 0.68),
+                ),
+              )
+            else
+              ...List.generate(top.length, (i) {
+                final d = top[i];
+                final color = barColors[i % barColors.length];
+                final pct = totalAll > 0 ? (d.totalBytes / totalAll) : 0.0;
+                return Padding(
+                  padding: EdgeInsets.only(bottom: i == top.length - 1 ? 0 : 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            '#${i + 1}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w900,
+                              color: color,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              d.displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          if ((d.liveKbps ?? 0) > 0.1) ...[
+                            Text(
+                              '⚡ ${ConnectedDevice.formatLiveRate(d.liveKbps!)}',
+                              textDirection: TextDirection.ltr,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                color: VividPalette.amber,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          Text(
+                            ConnectedDevice.formatBytes(d.totalBytes),
+                            textDirection: TextDirection.ltr,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w900,
+                              color: color,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(99),
+                        child: LinearProgressIndicator(
+                          value: pct.clamp(0.05, 1.0),
+                          minHeight: 6,
+                          backgroundColor: color.withValues(alpha: 0.14),
+                          valueColor: AlwaysStoppedAnimation<Color>(color),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+          ],
         ),
       ),
     );

@@ -56,6 +56,25 @@ abstract class RouterClient {
     required bool useIspDefault,
   });
 
+  Future<void> setQosEnabled(bool enabled);
+
+  Future<void> setGlobalSpeedCap(double? maxMbps);
+
+  Future<void> applyQosPresetMode(
+    QosPresetMode mode, {
+    String? priorityMac,
+    double? totalLineMbps,
+    List<String> onlineDeviceMacs = const [],
+  });
+
+  Future<void> setDeviceQos({
+    required String mac,
+    double? downloadMbps,
+    double? uploadMbps,
+    required DevicePriority priority,
+    String? hostname,
+  });
+
   Future<void> reconnectPppoe();
   Future<void> changeAdminPassword(String oldPassword, String newPassword);
   Future<void> reboot();

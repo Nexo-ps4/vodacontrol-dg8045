@@ -47,8 +47,11 @@ class DemoRouterClient implements RouterClient {
       hostname: 'Galaxy-S24-Ultra',
       online: true,
       blocked: false,
-      band: '2.4',
+      band: '5',
       rssiDbm: -48,
+      downloadBytes: 1524000000,
+      uploadBytes: 214000000,
+      liveKbps: 640,
     ),
     const ConnectedDevice(
       mac: '3C:22:FB:90:44:A1',
@@ -56,8 +59,11 @@ class DemoRouterClient implements RouterClient {
       hostname: 'iPhone-15-Pro',
       online: true,
       blocked: false,
-      band: '2.4',
+      band: '5',
       rssiDbm: -59,
+      downloadBytes: 860000000,
+      uploadBytes: 120000000,
+      liveKbps: 185,
     ),
     const ConnectedDevice(
       mac: 'D8:BB:C1:42:09:FE',
@@ -66,6 +72,9 @@ class DemoRouterClient implements RouterClient {
       online: true,
       blocked: false,
       band: 'lan',
+      downloadBytes: 5180000000,
+      uploadBytes: 340000000,
+      liveKbps: 2450,
     ),
     const ConnectedDevice(
       mac: '74:DA:38:11:BC:90',
@@ -75,6 +84,9 @@ class DemoRouterClient implements RouterClient {
       blocked: false,
       band: '2.4',
       rssiDbm: -68,
+      downloadBytes: 3120000000,
+      uploadBytes: 95000000,
+      liveKbps: 1120,
     ),
     const ConnectedDevice(
       mac: 'F0:18:98:77:21:CD',
@@ -84,6 +96,9 @@ class DemoRouterClient implements RouterClient {
       blocked: true,
       band: '2.4',
       rssiDbm: -74,
+      downloadBytes: 410000000,
+      uploadBytes: 42000000,
+      liveKbps: 0,
     ),
     const ConnectedDevice(
       mac: 'BC:D0:74:33:E1:05',
@@ -92,6 +107,9 @@ class DemoRouterClient implements RouterClient {
       online: false,
       blocked: false,
       band: '2.4',
+      downloadBytes: 690000000,
+      uploadBytes: 180000000,
+      liveKbps: 0,
     ),
   ];
 
@@ -148,6 +166,26 @@ class DemoRouterClient implements RouterClient {
     routerLanIp: '192.168.1.1',
   );
 
+  QosConfig _qos = const QosConfig(
+    enabled: true,
+    activeMode: QosPresetMode.balanced,
+    schedulerAlgorithm: 'SP',
+    priorityDeviceMac: 'D8:BB:C1:42:09:FE',
+    deviceRules: [
+      DeviceQosRule(
+        mac: 'D8:BB:C1:42:09:FE',
+        priority: DevicePriority.high,
+      ),
+      DeviceQosRule(
+        mac: '74:DA:38:11:BC:90',
+        downloadLimitMbps: 10.0,
+        uploadLimitMbps: 2.0,
+        priority: DevicePriority.normal,
+      ),
+    ],
+    supported: true,
+  );
+
   @override
   bool get isDemo => true;
 
@@ -184,7 +222,7 @@ class DemoRouterClient implements RouterClient {
   @override
   Future<RouterSnapshot> fetchAll() async {
     await Future<void>.delayed(const Duration(milliseconds: 220));
-    _record('GET', '/api/ntwk/dslinfo + HostInfo + WlanBasic', 'Refreshed demo snapshot');
+    _record('GET', '/api/ntwk/dslinfo + HostInfo + WlanBasic + QoS', 'Refreshed demo snapshot');
     return RouterSnapshot(
       info: _info,
       dsl: _dsl,
@@ -192,6 +230,7 @@ class DemoRouterClient implements RouterClient {
       devices: List.unmodifiable(_devices),
       wifiNetworks: List.unmodifiable(_wifi),
       dns: _dns,
+      qos: _qos,
       has5Ghz: true,
       radio24Enabled: _radio24,
       radio5Enabled: _radio5,
@@ -379,6 +418,147 @@ class DemoRouterClient implements RouterClient {
     }
     _record('POST', 'wlan_macfilterrule_lua.lua',
         '$mac -> bandPreference=${preference.name}');
+  }
+
+  @override
+  Future<void> setQosEnabled(bool enabled) async {
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    _qos = _qos.copyWith(enabled: enabled);
+    _record('POST', 'qos_basic_m.lua', 'QoS Enable=${enabled ? 1 : 0}');
+  }
+
+  @override
+  Future<void> setGlobalSpeedCap(double? maxMbps) async {
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    final cap = (maxMbps != null && maxMbps > 0) ? maxMbps : null;
+    _qos = _qos.copyWith(
+      enabled: cap != null ? true : _qos.enabled,
+      globalMaxMbps: cap,
+      clearGlobalMax: cap == null,
+    );
+    _record('POST', 'qos_shaper_lua.lua',
+        cap == null ? 'Global cap removed' : 'Global cap=${cap.toStringAsFixed(1)} Mbps');
+  }
+
+  @override
+  Future<void> applyQosPresetMode(
+    QosPresetMode mode, {
+    String? priorityMac,
+    double? totalLineMbps,
+    List<String> onlineDeviceMacs = const [],
+  }) async {
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final rules = List<DeviceQosRule>.from(_qos.deviceRules);
+
+    if (mode == QosPresetMode.fairShare) {
+      final targets = onlineDeviceMacs.isNotEmpty
+          ? onlineDeviceMacs
+          : _devices.where((d) => d.online && !d.blocked).map((d) => d.mac).toList();
+      final total = (totalLineMbps != null && totalLineMbps > 1)
+          ? totalLineMbps
+          : (_qos.globalMaxMbps ?? (_dsl.downCurrMbps > 1 ? _dsl.downCurrMbps : 30.0));
+      final perDown = targets.isNotEmpty
+          ? double.parse((total / targets.length).clamp(1.0, 100.0).toStringAsFixed(1))
+          : 5.0;
+      final perUp = double.parse((perDown * 0.25).clamp(0.5, 20.0).toStringAsFixed(1));
+      rules.clear();
+      for (final m in targets) {
+        rules.add(DeviceQosRule(
+          mac: m.toUpperCase(),
+          downloadLimitMbps: perDown,
+          uploadLimitMbps: perUp,
+          priority: DevicePriority.normal,
+        ));
+      }
+      _qos = _qos.copyWith(
+        enabled: true,
+        activeMode: mode,
+        schedulerAlgorithm: 'WFQ',
+        clearPriorityDevice: true,
+        deviceRules: rules,
+      );
+    } else if (mode == QosPresetMode.gaming) {
+      final norm = priorityMac?.toUpperCase();
+      if (norm != null && norm.isNotEmpty) {
+        final idx = rules.indexWhere((r) => r.mac.toUpperCase() == norm);
+        if (idx >= 0) {
+          rules[idx] = rules[idx].copyWith(priority: DevicePriority.high);
+        } else {
+          rules.add(DeviceQosRule(mac: norm, priority: DevicePriority.high));
+        }
+      }
+      _qos = _qos.copyWith(
+        enabled: true,
+        activeMode: mode,
+        schedulerAlgorithm: 'SP',
+        priorityDeviceMac: norm ?? _qos.priorityDeviceMac,
+        deviceRules: rules,
+      );
+    } else if (mode == QosPresetMode.streaming) {
+      final norm = priorityMac?.toUpperCase();
+      if (norm != null && norm.isNotEmpty) {
+        final idx = rules.indexWhere((r) => r.mac.toUpperCase() == norm);
+        if (idx >= 0) {
+          rules[idx] = rules[idx].copyWith(priority: DevicePriority.high);
+        } else {
+          rules.add(DeviceQosRule(mac: norm, priority: DevicePriority.high));
+        }
+      }
+      _qos = _qos.copyWith(
+        enabled: true,
+        activeMode: mode,
+        schedulerAlgorithm: 'WFQ',
+        priorityDeviceMac: norm ?? _qos.priorityDeviceMac,
+        deviceRules: rules,
+      );
+    } else {
+      // balanced
+      _qos = _qos.copyWith(
+        activeMode: QosPresetMode.balanced,
+        schedulerAlgorithm: 'WRR',
+      );
+    }
+    _record('POST', 'qos_queue_lua.lua + qos_type_lua.lua',
+        'Applied QoS mode=${mode.name}');
+  }
+
+  @override
+  Future<void> setDeviceQos({
+    required String mac,
+    double? downloadMbps,
+    double? uploadMbps,
+    required DevicePriority priority,
+    String? hostname,
+  }) async {
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    final norm = mac.toUpperCase();
+    final dl = (downloadMbps != null && downloadMbps > 0) ? downloadMbps : null;
+    final ul = (uploadMbps != null && uploadMbps > 0) ? uploadMbps : null;
+    final rules = List<DeviceQosRule>.from(_qos.deviceRules)
+      ..removeWhere((r) => r.mac.toUpperCase() == norm);
+    if (dl != null || ul != null || priority != DevicePriority.normal) {
+      rules.add(DeviceQosRule(
+        mac: norm,
+        downloadLimitMbps: dl,
+        uploadLimitMbps: ul,
+        priority: priority,
+      ));
+    }
+    _qos = _qos.copyWith(
+      enabled: (dl != null || ul != null || priority != DevicePriority.normal)
+          ? true
+          : _qos.enabled,
+      priorityDeviceMac: priority == DevicePriority.high
+          ? norm
+          : (_qos.priorityDeviceMac?.toUpperCase() == norm
+              ? null
+              : _qos.priorityDeviceMac),
+      clearPriorityDevice: priority != DevicePriority.high &&
+          _qos.priorityDeviceMac?.toUpperCase() == norm,
+      deviceRules: rules,
+    );
+    _record('POST', 'qos_speed_lua.lua + qos_type_lua.lua',
+        '$norm -> DL=${dl ?? "∞"}M UL=${ul ?? "∞"}M prio=${priority.name}');
   }
 
   @override

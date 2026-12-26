@@ -1,5 +1,6 @@
 import 'package:dg8045_controller/core/app_controller.dart';
 import 'package:dg8045_controller/main.dart';
+import 'package:dg8045_controller/ui/screens/devices_tab.dart';
 import 'package:dg8045_controller/ui/screens/wifi_tab.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -42,7 +43,20 @@ void main() {
     // Navigate through all 5 bottom navigation tabs
     await tester.tap(navTab('Devices'));
     await tester.pumpAndSettle();
-    expect(find.text('Galaxy-S24-Ultra'), findsOneWidget);
+    expect(find.text('Top Data Consumers'), findsOneWidget);
+    expect(find.text('Galaxy-S24-Ultra'), findsWidgets);
+
+    final devicesScrollable = find
+        .descendant(
+          of: find.byType(DevicesTab),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(
+      find.text('2.4G Only'),
+      250,
+      scrollable: devicesScrollable,
+    );
     expect(find.text('2.4G Only'), findsWidgets);
     expect(find.text('5G Only'), findsWidgets);
 
@@ -74,7 +88,10 @@ void main() {
 
     await tester.tap(navTab('Network'));
     await tester.pumpAndSettle();
-    expect(find.text('Internet Connection (WAN / PPPoE)'), findsOneWidget);
+    expect(find.text('QoS & Speed Manager'), findsOneWidget);
+    expect(find.text('Gaming Mode'), findsOneWidget);
+    expect(find.text('Streaming Mode'), findsOneWidget);
+    expect(find.text('Fair Speed Split'), findsOneWidget);
 
     await tester.tap(navTab('Tools'));
     await tester.pumpAndSettle();

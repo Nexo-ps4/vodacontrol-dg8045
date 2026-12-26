@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -8,8 +12,13 @@ import '../services/router_client.dart';
 import 'l10n.dart';
 
 /// Central application state controller managing router connection,
-/// snapshot updates, language (AR/EN), theme (Vivid Dark/Light), and saved preferences.
+/// snapshot updates, language (AR/EN), theme (Vivid Dark/Light),
+/// persisted Known Devices registry + first-seen timestamps, live traffic deltas,
+/// and the New Device Intruder Alarm.
 class AppController extends ChangeNotifier {
+  static const MethodChannel _nativeChannel =
+      MethodChannel('com.vodacontrol.dg8045/http');
+
   static const _kLang = 'pref_lang_ar';
   static const _kDark = 'pref_dark_mode';
   static const _kHost = 'pref_router_host';
@@ -17,10 +26,13 @@ class AppController extends ChangeNotifier {
   static const _kPass = 'pref_router_pass';
   static const _kRemember = 'pref_remember_creds';
   static const _kModel = 'pref_router_model';
+  static const _kKnownDevices = 'pref_known_devices_v1';
+  static const _kAlarmEnabled = 'pref_new_device_alarm_v1';
 
   bool _isArabic = true;
   bool _isDarkMode = true;
   bool _rememberCreds = true;
+  bool _alarmEnabled = true;
 
   String _savedHost = '192.168.1.1';
   String _savedUser = 'vodafone';
@@ -33,9 +45,22 @@ class AppController extends ChangeNotifier {
   String? _lastError;
   List<ApiLogEntry> _lastAttemptLogs = const [];
 
+  // Known devices persistence (MAC -> KnownDeviceRecord)
+  final Map<String, KnownDeviceRecord> _knownDevices = {};
+  final Map<String, KnownDeviceRecord> _demoKnownDevices = {};
+  final Map<String, ({int bytes, DateTime at})> _prevByteSamples = {};
+  List<ConnectedDevice> _pendingAlarmDevices = [];
+
+  // Optional 6-second live bandwidth monitor timer
+  Timer? _liveTimer;
+  bool _liveMonitorEnabled = false;
+  bool _silentRefreshing = false;
+
   bool get isArabic => _isArabic;
   bool get isDarkMode => _isDarkMode;
   bool get rememberCreds => _rememberCreds;
+  bool get alarmEnabled => _alarmEnabled;
+  bool get liveMonitorEnabled => _liveMonitorEnabled;
   String get savedHost => _savedHost;
   String get savedUser => _savedUser;
   String get savedPass => _savedPass;
@@ -55,12 +80,28 @@ class AppController extends ChangeNotifier {
   List<ApiLogEntry> get apiLogs =>
       _client != null ? _client!.logs : _lastAttemptLogs;
 
+  List<ConnectedDevice> get unacknowledgedNewDevices =>
+      _snapshot?.devices.where((d) => d.isNewDevice).toList() ?? const [];
+
+  bool get hasNewDeviceAlert => unacknowledgedNewDevices.isNotEmpty;
+
+  /// Newly detected devices waiting to trigger the popup intruder alarm dialog.
+  List<ConnectedDevice> get pendingAlarmDevices =>
+      List.unmodifiable(_pendingAlarmDevices);
+
+  void clearPendingAlarm() {
+    if (_pendingAlarmDevices.isEmpty) return;
+    _pendingAlarmDevices = [];
+    notifyListeners();
+  }
+
   Future<void> init() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       _isArabic = prefs.getBool(_kLang) ?? true;
       _isDarkMode = prefs.getBool(_kDark) ?? true;
       _rememberCreds = prefs.getBool(_kRemember) ?? true;
+      _alarmEnabled = prefs.getBool(_kAlarmEnabled) ?? true;
       _savedHost = prefs.getString(_kHost) ?? '192.168.1.1';
       _savedUser = prefs.getString(_kUser) ?? 'vodafone';
       _savedPass = _rememberCreds ? (prefs.getString(_kPass) ?? '') : '';
@@ -69,8 +110,267 @@ class AppController extends ChangeNotifier {
         (m) => m.name == modelName,
         orElse: () => RouterModel.auto,
       );
+      _loadKnownDevicesFromPrefs(prefs);
       notifyListeners();
     } catch (_) {}
+  }
+
+  void _loadKnownDevicesFromPrefs(SharedPreferences prefs) {
+    final raw = prefs.getString(_kKnownDevices);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        _knownDevices.clear();
+        for (final item in decoded) {
+          if (item is Map) {
+            final rec =
+                KnownDeviceRecord.fromJson(Map<String, dynamic>.from(item));
+            if (rec.mac.isNotEmpty) {
+              _knownDevices[rec.mac] = rec;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveKnownDevicesToPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final encoded =
+          jsonEncode(_knownDevices.values.map((e) => e.toJson()).toList());
+      await prefs.setString(_kKnownDevices, encoded);
+    } catch (_) {}
+  }
+
+  Future<void> setAlarmEnabled(bool value) async {
+    if (_alarmEnabled == value) return;
+    _alarmEnabled = value;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kAlarmEnabled, value);
+    } catch (_) {}
+  }
+
+  Future<void> playAlarmSound() async {
+    try {
+      await HapticFeedback.heavyImpact();
+    } catch (_) {}
+    try {
+      await _nativeChannel.invokeMethod('playAlarm');
+    } catch (_) {
+      try {
+        await SystemSound.play(SystemSoundType.alert);
+      } catch (_) {}
+    }
+  }
+
+  void toggleLiveMonitor() {
+    if (_liveMonitorEnabled) {
+      _stopLiveMonitor();
+    } else {
+      _liveMonitorEnabled = true;
+      _liveTimer?.cancel();
+      _liveTimer = Timer.periodic(
+        const Duration(seconds: 6),
+        (_) => _silentRefreshTick(),
+      );
+    }
+    notifyListeners();
+  }
+
+  void _stopLiveMonitor() {
+    _liveTimer?.cancel();
+    _liveTimer = null;
+    _liveMonitorEnabled = false;
+  }
+
+  Future<void> _silentRefreshTick() async {
+    final c = _client;
+    if (c == null || _isBusy || _silentRefreshing) return;
+    _silentRefreshing = true;
+    try {
+      final raw = await c.fetchAll();
+      _snapshot = await _enrichSnapshot(raw, isDemoMode: c.isDemo);
+      notifyListeners();
+    } catch (_) {
+      // ignore transient tick errors
+    } finally {
+      _silentRefreshing = false;
+    }
+  }
+
+  /// Enriches a fresh [RouterSnapshot] with:
+  /// 1. Live bandwidth throughput (`liveKbps`) computed from byte deltas.
+  /// 2. Persisted `firstSeen` timestamps ("تاريخ الإضافة").
+  /// 3. New/Unknown device intruder detection + alarm firing.
+  Future<RouterSnapshot> _enrichSnapshot(
+    RouterSnapshot raw, {
+    required bool isDemoMode,
+  }) async {
+    final now = DateTime.now();
+    final store = isDemoMode ? _demoKnownDevices : _knownDevices;
+
+    if (!isDemoMode && store.isEmpty) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        _loadKnownDevicesFromPrefs(prefs);
+      } catch (_) {}
+    }
+
+    final isFirstBaseline = store.isEmpty;
+    final newlyDetected = <ConnectedDevice>[];
+    var storeChanged = false;
+
+    final enrichedDevices = raw.devices.map((d) {
+      final mac = d.mac.toUpperCase();
+
+      // 1. Live speed calculation (KB/s)
+      double? liveKbps = d.liveKbps;
+      if (d.hasTrafficStats) {
+        final total = d.totalBytes;
+        final prev = _prevByteSamples[mac];
+        if (prev != null) {
+          final secs = now.difference(prev.at).inMilliseconds / 1000.0;
+          if (secs >= 1.0 && total >= prev.bytes) {
+            liveKbps = (total - prev.bytes) / 1024.0 / secs;
+          }
+        }
+        _prevByteSamples[mac] = (bytes: total, at: now);
+      }
+
+      // 2. First-seen date/time & intruder alarm check
+      KnownDeviceRecord? rec = store[mac];
+      if (rec == null) {
+        if (isFirstBaseline) {
+          // Baseline existing devices silently (in Demo mode, stagger past timestamps for realistic preview)
+          final baseTime = isDemoMode
+              ? now.subtract(Duration(hours: 6 + (store.length * 11)))
+              : now;
+          rec = KnownDeviceRecord(
+            mac: mac,
+            lastName: d.displayName,
+            firstSeen: baseTime,
+            acknowledged: true,
+          );
+          store[mac] = rec;
+          storeChanged = true;
+        } else {
+          // Brand-new device discovered on the network!
+          rec = KnownDeviceRecord(
+            mac: mac,
+            lastName: d.displayName,
+            firstSeen: now,
+            acknowledged: false,
+          );
+          store[mac] = rec;
+          storeChanged = true;
+          final enrichedNew = d.copyWith(
+            liveKbps: liveKbps,
+            firstSeen: rec.firstSeen,
+            isNewDevice: true,
+          );
+          newlyDetected.add(enrichedNew);
+          return enrichedNew;
+        }
+      } else if (d.displayName != rec.lastName && d.displayName != mac) {
+        rec = rec.copyWith(lastName: d.displayName);
+        store[mac] = rec;
+        storeChanged = true;
+      }
+
+      return d.copyWith(
+        liveKbps: liveKbps,
+        firstSeen: rec.firstSeen,
+        isNewDevice: !rec.acknowledged,
+      );
+    }).toList();
+
+    if (storeChanged && !isDemoMode) {
+      await _saveKnownDevicesToPrefs();
+    }
+
+    if (newlyDetected.isNotEmpty) {
+      _pendingAlarmDevices = newlyDetected;
+      if (_alarmEnabled) {
+        unawaited(playAlarmSound());
+      }
+    }
+
+    return raw.copyWith(devices: enrichedDevices);
+  }
+
+  /// Marks a newly detected device as trusted/known and silences its NEW badge.
+  Future<void> acknowledgeDevice(String mac) async {
+    final norm = mac.toUpperCase();
+    final store = isDemo ? _demoKnownDevices : _knownDevices;
+    final rec = store[norm];
+    if (rec != null && !rec.acknowledged) {
+      store[norm] = rec.copyWith(acknowledged: true);
+      if (!isDemo) await _saveKnownDevicesToPrefs();
+    }
+    _pendingAlarmDevices =
+        _pendingAlarmDevices.where((d) => d.mac.toUpperCase() != norm).toList();
+    if (_snapshot != null) {
+      _snapshot = _snapshot!.copyWith(
+        devices: _snapshot!.devices
+            .map((d) => d.mac.toUpperCase() == norm
+                ? d.copyWith(isNewDevice: false)
+                : d)
+            .toList(),
+      );
+    }
+    notifyListeners();
+  }
+
+  /// Marks all newly detected devices as trusted/known.
+  Future<void> acknowledgeAllNewDevices() async {
+    final store = isDemo ? _demoKnownDevices : _knownDevices;
+    var changed = false;
+    for (final key in store.keys.toList()) {
+      final rec = store[key]!;
+      if (!rec.acknowledged) {
+        store[key] = rec.copyWith(acknowledged: true);
+        changed = true;
+      }
+    }
+    if (changed && !isDemo) await _saveKnownDevicesToPrefs();
+    _pendingAlarmDevices = [];
+    if (_snapshot != null) {
+      _snapshot = _snapshot!.copyWith(
+        devices: _snapshot!.devices
+            .map((d) => d.copyWith(isNewDevice: false))
+            .toList(),
+      );
+    }
+    notifyListeners();
+  }
+
+  /// Clears stored known devices so the current network snapshot becomes the new baseline.
+  Future<void> resetKnownDevices() async {
+    final store = isDemo ? _demoKnownDevices : _knownDevices;
+    store.clear();
+    _pendingAlarmDevices = [];
+    if (_snapshot != null) {
+      final now = DateTime.now();
+      for (final d in _snapshot!.devices) {
+        store[d.mac.toUpperCase()] = KnownDeviceRecord(
+          mac: d.mac.toUpperCase(),
+          lastName: d.displayName,
+          firstSeen: now,
+          acknowledged: true,
+        );
+      }
+      _snapshot = _snapshot!.copyWith(
+        devices: _snapshot!.devices
+            .map((d) => d.copyWith(firstSeen: now, isNewDevice: false))
+            .toList(),
+      );
+    }
+    if (!isDemo) await _saveKnownDevicesToPrefs();
+    notifyListeners();
   }
 
   Future<void> setRouterModel(RouterModel model) async {
@@ -145,11 +445,14 @@ class AppController extends ChangeNotifier {
     _isBusy = true;
     _lastError = null;
     _lastAttemptLogs = const [];
+    _prevByteSamples.clear();
+    if (client.isDemo) _demoKnownDevices.clear();
     notifyListeners();
 
     try {
       await client.login(creds);
-      final snap = await client.fetchAll();
+      final rawSnap = await client.fetchAll();
+      final snap = await _enrichSnapshot(rawSnap, isDemoMode: client.isDemo);
       _client?.dispose();
       _client = client;
       _snapshot = snap;
@@ -195,7 +498,8 @@ class AppController extends ChangeNotifier {
     _isBusy = true;
     notifyListeners();
     try {
-      _snapshot = await c.fetchAll();
+      final raw = await c.fetchAll();
+      _snapshot = await _enrichSnapshot(raw, isDemoMode: c.isDemo);
       _lastError = null;
       return null;
     } on RouterException catch (e) {
@@ -219,7 +523,8 @@ class AppController extends ChangeNotifier {
     try {
       await action(c);
       if (refreshAfter && _client != null) {
-        _snapshot = await c.fetchAll();
+        final raw = await c.fetchAll();
+        _snapshot = await _enrichSnapshot(raw, isDemoMode: c.isDemo);
       }
       _lastError = null;
       return null;
@@ -236,10 +541,13 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
+    _stopLiveMonitor();
     final c = _client;
     _client = null;
     _snapshot = null;
     _lastError = null;
+    _pendingAlarmDevices = [];
+    _prevByteSamples.clear();
     notifyListeners();
     if (c != null) {
       try {
@@ -252,5 +560,26 @@ class AppController extends ChangeNotifier {
   void clearLogs() {
     _client?.clearLogs();
     notifyListeners();
+  }
+
+  String buildDiagnosticsReport() {
+    final buf = StringBuffer();
+    buf.writeln('VodaControl Diagnostics (${DateTime.now().toIso8601String()})');
+    buf.writeln('Host: ${_client?.activeBaseUrl ?? _savedHost}');
+    buf.writeln('Model: ${_snapshot?.info.model ?? _savedRouterModel.name}');
+    if (_lastError != null) buf.writeln('LastError: $_lastError');
+    final entries = _client?.logs ?? const <ApiLogEntry>[];
+    buf.writeln('--- Recent API Logs (${entries.length}) ---');
+    for (final l in entries.take(25)) {
+      buf.writeln('${l.method} ${l.path} [${l.statusCode ?? "ERR"}] ${l.summary}');
+    }
+    return buf.toString();
+  }
+
+  @override
+  void dispose() {
+    _stopLiveMonitor();
+    _client?.dispose();
+    super.dispose();
   }
 }

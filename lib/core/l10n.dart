@@ -140,6 +140,38 @@ class AppStrings {
     }
   }
 
+  // Data Usage Ranking & New Device Intruder Alarm
+  String get topConsumersTitle =>
+      t('الأكثر استهلاكاً للباقة', 'Top Data Consumers');
+  String get liveMonitorBtn => t('مراقبة حية', 'Live');
+  String get liveMonitorActive => t('مباشر (6 ث)', 'Live (6s)');
+  String get sortDefault => t('الافتراضي', 'Default');
+  String get sortByUsage => t('الأكثر سحباً', 'Top Usage');
+  String get sortByNewest => t('الأحدث إضافة', 'Newest');
+  String get firstSeenLabel => t('تاريخ الإضافة', 'Added');
+  String get newBadge => t('جديد', 'NEW');
+  String get trustDeviceBtn => t('اعتماد', 'Trust');
+  String get trustAllBtn => t('اعتماد الكل', 'Trust All');
+  String get blockNowBtn => t('حظر فوراً', 'Block Now');
+  String get intruderAlarmTitle =>
+      t('إنذار: جهاز جديد على الشبكة!', 'Alert: New Device Joined!');
+  String get intruderAlarmSub => t(
+      'تم اكتشاف اتصال جهاز غير مسجّل من قبل على الراوتر:',
+      'An unrecognized device was detected on your network:');
+  String get alarmToggleTitle =>
+      t('إنذار الأجهزة الجديدة (صوت وتنبيه)', 'New Device Intruder Alarm');
+  String get alarmToggleSub => t(
+      'إطلاق تنبيه صوتي ورسالة عند دخول أي جهاز جديد للشبكة',
+      'Play alert sound & popup when any unknown device connects');
+  String get testAlarmBtn => t('تجربة الإنذار', 'Test Alarm');
+  String get resetKnownBtn => t('تحديث السجل الحالي كأجهزة معروفة', 'Re-baseline Known Devices');
+  String get resetKnownDoneMsg => t(
+      'تم حفظ الأجهزة الحالية كأجهزة معروفة',
+      'Current devices saved as trusted baseline');
+  String get usageNoteSingleBand => t(
+      'إحصائيات الاستهلاك لكل جهاز متاحة تلقائياً على راوتر ZTE H1601P (شغّل المراقبة الحية لحساب السرعة اللحظية).',
+      'Per-device usage stats appear automatically on ZTE H1601P (turn on Live to measure real-time speed).');
+
   // Wi-Fi, Band Switcher (2.4 / 5 GHz) & Speed Limiter
   String get bandSwitcherTitle => t('التحويل بين تردد 2.4GHz و 5GHz', '2.4 GHz ↔ 5 GHz Band Switcher');
   String get band24Only => t('2.4 GHz فقط', '2.4 GHz Only');
@@ -190,6 +222,39 @@ class AppStrings {
   String get reconnectSuccess => t('تم إرسال أمر تجديد الـ IP بنجاح', 'PPPoE reconnect triggered successfully');
   String get dhcpInfoTitle => t('توزيع العناوين الداخلية (DHCP)', 'Local Network & DHCP');
   String get ipPool => t('نطاق العناوين', 'DHCP IP Range');
+
+  // QoS & Speed Control Suite
+  String get qosSectionTitle => t('التحكم في جودة الخدمة والسرعة (QoS)', 'QoS & Speed Manager');
+  String get qosEnableTitle => t('تفعيل جودة الخدمة QoS', 'Enable QoS Engine');
+  String get qosEnableSub => t('تنظيم حركة البيانات وتقليل التقطيع والـ Ping', 'Prioritize traffic & prevent lag spikes');
+  String get qosSavedMsg => t('تم تطبيق إعدادات QoS بنجاح', 'QoS settings applied successfully');
+  String get qosModesTitle => t('الأوضاع الذكية وتوزيع السرعة', 'Smart Modes & Bandwidth Split');
+  String get qosModeGaming => t('وضع الألعاب Gaming', 'Gaming Mode');
+  String get qosModeGamingSub => t('تقليل التأخير (Ping) وأولوية قصوى', 'Lowest latency & strict priority');
+  String get qosModeStreaming => t('وضع البث Streaming', 'Streaming Mode');
+  String get qosModeStreamingSub => t('مشاهدة فيديو مستقرة بدون تقطيع', 'Smooth HD/4K video playback');
+  String get qosModeFair => t('توزيع عادل بين الأجهزة', 'Fair Speed Split');
+  String get qosModeFairSub => t('تقسيم سرعة الخط بالتساوي تلقائياً', 'Split line speed evenly per device');
+  String get qosModeBalanced => t('الوضع المتوازن', 'Balanced Mode');
+  String get qosModeBalancedSub => t('توزيع طبيعي بدون قيود إضافية', 'Default traffic without caps');
+  String get qosPriorityDevice => t('إعطاء أولوية لجهاز معين', 'Priority Device');
+  String get qosNoPriorityDevice => t('بدون جهاز محدد (كل الأجهزة)', 'None (All Devices)');
+  String get qosGlobalCapTitle => t('تحديد سرعة قصوى للشبكة بالكامل', 'Global Network Max Speed Cap');
+  String get qosGlobalCapSub => t('ضبط حد أقصى للإنترنت على الراوتر بالكامل لتوفير الباقة', 'Cap total router bandwidth to save monthly quota');
+  String get qosUnlimited => t('غير محدودة', 'Unlimited');
+  String get qosApplyGlobalCap => t('تطبيق الحد الأقصى للشبكة', 'Apply Global Speed Cap');
+  String get qosDeviceSpeedBtn => t('السرعة والأولوية', 'Speed & Priority');
+  String get qosDeviceDialogTitle => t('تحديد سرعة وأولوية الجهاز', 'Device Speed & Priority');
+  String get qosDownloadLimit => t('سرعة التحميل القصوى (Download)', 'Max Download Speed');
+  String get qosUploadLimit => t('سرعة الرفع القصوى (Upload)', 'Max Upload Speed');
+  String get qosDevicePriorityLabel => t('أولوية الجهاز على الشبكة', 'Network Priority');
+  String get qosPrioHigh => t('أولوية عالية', 'High Priority');
+  String get qosPrioNormal => t('عادية', 'Normal');
+  String get qosPrioLow => t('منخفضة', 'Low Priority');
+  String get qosActiveRulesTitle => t('الأجهزة المحددة سرعتها أو أولويتها', 'Active Device Speed & Priority Rules');
+  String get qosClearDeviceLimits => t('إلغاء القيود', 'Reset Limits');
+  String get copyDiagnosticsBtn => t('نسخ سجل التشخيص', 'Copy Diagnostics');
+  String get diagnosticsCopiedMsg => t('تم نسخ سجل تشخيص الاتصال', 'Diagnostics log copied');
 
   // Tools
   String get appearanceLang => t('اللغة والمظهر', 'Language & Appearance');

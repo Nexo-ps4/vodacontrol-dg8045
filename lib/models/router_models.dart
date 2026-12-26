@@ -191,6 +191,49 @@ enum DeviceBandPreference {
   only5,
 }
 
+class KnownDeviceRecord {
+  final String mac;
+  final String lastName;
+  final DateTime firstSeen;
+  final bool acknowledged;
+
+  const KnownDeviceRecord({
+    required this.mac,
+    required this.lastName,
+    required this.firstSeen,
+    this.acknowledged = true,
+  });
+
+  KnownDeviceRecord copyWith({
+    String? lastName,
+    bool? acknowledged,
+  }) {
+    return KnownDeviceRecord(
+      mac: mac,
+      lastName: lastName ?? this.lastName,
+      firstSeen: firstSeen,
+      acknowledged: acknowledged ?? this.acknowledged,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'mac': mac,
+        'lastName': lastName,
+        'firstSeen': firstSeen.toIso8601String(),
+        'acknowledged': acknowledged,
+      };
+
+  factory KnownDeviceRecord.fromJson(Map<String, dynamic> json) {
+    return KnownDeviceRecord(
+      mac: (json['mac'] ?? '').toString().toUpperCase(),
+      lastName: (json['lastName'] ?? '').toString(),
+      firstSeen: DateTime.tryParse((json['firstSeen'] ?? '').toString()) ??
+          DateTime.now(),
+      acknowledged: json['acknowledged'] != false,
+    );
+  }
+}
+
 class ConnectedDevice {
   final String mac;
   final String ip;
@@ -201,6 +244,11 @@ class ConnectedDevice {
   final int? rssiDbm;
   final String? blockSchedule; // e.g. '08:00 - 22:00' if scheduled
   final DeviceBandPreference bandPreference;
+  final int? downloadBytes;
+  final int? uploadBytes;
+  final double? liveKbps; // KB/s live throughput delta
+  final DateTime? firstSeen;
+  final bool isNewDevice;
 
   const ConnectedDevice({
     required this.mac,
@@ -212,10 +260,45 @@ class ConnectedDevice {
     this.rssiDbm,
     this.blockSchedule,
     this.bandPreference = DeviceBandPreference.auto,
+    this.downloadBytes,
+    this.uploadBytes,
+    this.liveKbps,
+    this.firstSeen,
+    this.isNewDevice = false,
   });
 
   String get displayName =>
       hostname.trim().isEmpty || hostname == 'unknown' ? mac : hostname.trim();
+
+  int get totalBytes => (downloadBytes ?? 0) + (uploadBytes ?? 0);
+  bool get hasTrafficStats => downloadBytes != null || uploadBytes != null;
+
+  static String formatBytes(int bytes) {
+    if (bytes <= 0) return '0 B';
+    if (bytes < 1024) return '$bytes B';
+    final kb = bytes / 1024.0;
+    if (kb < 1024) return '${kb.toStringAsFixed(0)} KB';
+    final mb = kb / 1024.0;
+    if (mb < 1024) return '${mb.toStringAsFixed(mb >= 100 ? 0 : 1)} MB';
+    final gb = mb / 1024.0;
+    return '${gb.toStringAsFixed(gb >= 10 ? 1 : 2)} GB';
+  }
+
+  static String formatLiveRate(double kbps) {
+    if (kbps <= 0.1) return '0 KB/s';
+    final mbps = (kbps * 8.0) / 1024.0;
+    if (mbps >= 1.0) return '${mbps.toStringAsFixed(1)} Mbps';
+    return '${kbps.toStringAsFixed(0)} KB/s';
+  }
+
+  static String formatDateTime(DateTime dt) {
+    final y = dt.year.toString().padLeft(4, '0');
+    final mo = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    final h = dt.hour.toString().padLeft(2, '0');
+    final mi = dt.minute.toString().padLeft(2, '0');
+    return '$y-$mo-$d  $h:$mi';
+  }
 
   /// Signal quality 0..4 bars based on RSSI dBm.
   int get signalBars {
@@ -234,6 +317,11 @@ class ConnectedDevice {
     bool? online,
     String? band,
     DeviceBandPreference? bandPreference,
+    int? downloadBytes,
+    int? uploadBytes,
+    double? liveKbps,
+    DateTime? firstSeen,
+    bool? isNewDevice,
   }) {
     return ConnectedDevice(
       mac: mac,
@@ -245,6 +333,11 @@ class ConnectedDevice {
       rssiDbm: rssiDbm,
       blockSchedule: blockSchedule ?? this.blockSchedule,
       bandPreference: bandPreference ?? this.bandPreference,
+      downloadBytes: downloadBytes ?? this.downloadBytes,
+      uploadBytes: uploadBytes ?? this.uploadBytes,
+      liveKbps: liveKbps ?? this.liveKbps,
+      firstSeen: firstSeen ?? this.firstSeen,
+      isNewDevice: isNewDevice ?? this.isNewDevice,
     );
   }
 }
@@ -564,6 +657,124 @@ class DnsPreset {
   ];
 }
 
+enum QosPresetMode {
+  balanced,
+  gaming,
+  streaming,
+  fairShare,
+}
+
+enum DevicePriority {
+  high,
+  normal,
+  low,
+}
+
+class DeviceQosRule {
+  final String mac;
+  final double? downloadLimitMbps; // null or <= 0 means unlimited
+  final double? uploadLimitMbps; // null or <= 0 means unlimited
+  final DevicePriority priority;
+  final String? downloadPolicerId;
+  final String? uploadPolicerId;
+  final String? downloadRuleId;
+  final String? uploadRuleId;
+  final String? priorityRuleId;
+
+  const DeviceQosRule({
+    required this.mac,
+    this.downloadLimitMbps,
+    this.uploadLimitMbps,
+    this.priority = DevicePriority.normal,
+    this.downloadPolicerId,
+    this.uploadPolicerId,
+    this.downloadRuleId,
+    this.uploadRuleId,
+    this.priorityRuleId,
+  });
+
+  bool get hasLimits =>
+      (downloadLimitMbps != null && downloadLimitMbps! > 0) ||
+      (uploadLimitMbps != null && uploadLimitMbps! > 0);
+
+  bool get isCustomized => hasLimits || priority != DevicePriority.normal;
+
+  DeviceQosRule copyWith({
+    double? downloadLimitMbps,
+    bool clearDownload = false,
+    double? uploadLimitMbps,
+    bool clearUpload = false,
+    DevicePriority? priority,
+  }) {
+    return DeviceQosRule(
+      mac: mac,
+      downloadLimitMbps:
+          clearDownload ? null : (downloadLimitMbps ?? this.downloadLimitMbps),
+      uploadLimitMbps:
+          clearUpload ? null : (uploadLimitMbps ?? this.uploadLimitMbps),
+      priority: priority ?? this.priority,
+      downloadPolicerId: downloadPolicerId,
+      uploadPolicerId: uploadPolicerId,
+      downloadRuleId: downloadRuleId,
+      uploadRuleId: uploadRuleId,
+      priorityRuleId: priorityRuleId,
+    );
+  }
+}
+
+class QosConfig {
+  final bool enabled;
+  final QosPresetMode activeMode;
+  final double? globalMaxMbps; // null or <= 0 means unlimited
+  final String schedulerAlgorithm; // 'SP', 'WFQ', 'WRR'
+  final String? priorityDeviceMac;
+  final List<DeviceQosRule> deviceRules;
+  final bool supported;
+
+  const QosConfig({
+    this.enabled = false,
+    this.activeMode = QosPresetMode.balanced,
+    this.globalMaxMbps,
+    this.schedulerAlgorithm = 'SP',
+    this.priorityDeviceMac,
+    this.deviceRules = const [],
+    this.supported = true,
+  });
+
+  DeviceQosRule? ruleForMac(String mac) {
+    final norm = mac.toUpperCase();
+    for (final r in deviceRules) {
+      if (r.mac.toUpperCase() == norm) return r;
+    }
+    return null;
+  }
+
+  QosConfig copyWith({
+    bool? enabled,
+    QosPresetMode? activeMode,
+    double? globalMaxMbps,
+    bool clearGlobalMax = false,
+    String? schedulerAlgorithm,
+    String? priorityDeviceMac,
+    bool clearPriorityDevice = false,
+    List<DeviceQosRule>? deviceRules,
+    bool? supported,
+  }) {
+    return QosConfig(
+      enabled: enabled ?? this.enabled,
+      activeMode: activeMode ?? this.activeMode,
+      globalMaxMbps:
+          clearGlobalMax ? null : (globalMaxMbps ?? this.globalMaxMbps),
+      schedulerAlgorithm: schedulerAlgorithm ?? this.schedulerAlgorithm,
+      priorityDeviceMac: clearPriorityDevice
+          ? null
+          : (priorityDeviceMac ?? this.priorityDeviceMac),
+      deviceRules: deviceRules ?? this.deviceRules,
+      supported: supported ?? this.supported,
+    );
+  }
+}
+
 class RouterSnapshot {
   final RouterInfo info;
   final DslStats dsl;
@@ -571,6 +782,7 @@ class RouterSnapshot {
   final List<ConnectedDevice> devices;
   final List<WifiSsidConfig> wifiNetworks;
   final DnsConfig dns;
+  final QosConfig qos;
   final bool has5Ghz;
   final bool radio24Enabled;
   final bool radio5Enabled;
@@ -583,6 +795,7 @@ class RouterSnapshot {
     required this.devices,
     required this.wifiNetworks,
     required this.dns,
+    this.qos = const QosConfig(),
     this.has5Ghz = false,
     this.radio24Enabled = true,
     this.radio5Enabled = false,
@@ -601,6 +814,25 @@ class RouterSnapshot {
       .where((w) => w.band == '5')
       .cast<WifiSsidConfig?>()
       .firstOrNull;
+
+  RouterSnapshot copyWith({
+    List<ConnectedDevice>? devices,
+    QosConfig? qos,
+  }) {
+    return RouterSnapshot(
+      info: info,
+      dsl: dsl,
+      wan: wan,
+      devices: devices ?? this.devices,
+      wifiNetworks: wifiNetworks,
+      dns: dns,
+      qos: qos ?? this.qos,
+      has5Ghz: has5Ghz,
+      radio24Enabled: radio24Enabled,
+      radio5Enabled: radio5Enabled,
+      fetchedAt: fetchedAt,
+    );
+  }
 }
 
 class ApiLogEntry {

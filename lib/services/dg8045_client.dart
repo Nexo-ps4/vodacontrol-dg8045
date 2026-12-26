@@ -1700,6 +1700,88 @@ class Dg8045Client implements RouterClient {
           'تخصيص تردد 2.4 أو 5 GHz لكل جهاز يتطلب راوتر ثنائي التردد مثل ZTE ZXHN H1601P، بينما DG8045 يعمل على 2.4 GHz فقط.',
     );
   }
+
+  @override
+  Future<void> setQosEnabled(bool enabled) async {
+    throw const RouterException(
+      code: RouterErrorCode.unsupported,
+      messageEn:
+          'Advanced QoS queues are supported on ZTE ZXHN H1601P. On Huawei DG8045, use Global Network Speed Limit and Gaming DNS.',
+      messageAr:
+          'إعدادات QoS المتقدمة متاحة لراوتر ZTE ZXHN H1601P. على Huawei DG8045 يمكنك استخدام تحديد السرعة القصوى للشبكة و DNS الألعاب.',
+    );
+  }
+
+  @override
+  Future<void> setGlobalSpeedCap(double? maxMbps) async {
+    final nets = await _fetchWifiNetworks();
+    if (nets.isEmpty) {
+      throw const RouterException(
+        code: RouterErrorCode.unsupported,
+        messageEn: 'Could not read Wi-Fi settings on DG8045.',
+        messageAr: 'تعذر قراءة إعدادات الواي فاي على DG8045.',
+      );
+    }
+    final primary = nets.first;
+    String rate = 'default';
+    if (maxMbps != null && maxMbps > 0) {
+      if (maxMbps <= 1.5) {
+        rate = '1';
+      } else if (maxMbps <= 3.0) {
+        rate = '2';
+      } else if (maxMbps <= 6.0) {
+        rate = '5.5';
+      } else if (maxMbps <= 12.0) {
+        rate = '11';
+      } else if (maxMbps <= 20.0) {
+        rate = '18';
+      } else if (maxMbps <= 30.0) {
+        rate = '24';
+      } else {
+        rate = '54';
+      }
+    }
+    await updateWifiRadioAndSpeed(
+      id: primary.id,
+      speedRate: rate,
+      channel: primary.channel,
+      width: primary.width,
+      powerPct: primary.powerPct,
+    );
+  }
+
+  @override
+  Future<void> applyQosPresetMode(
+    QosPresetMode mode, {
+    String? priorityMac,
+    double? totalLineMbps,
+    List<String> onlineDeviceMacs = const [],
+  }) async {
+    throw const RouterException(
+      code: RouterErrorCode.unsupported,
+      messageEn:
+          'QoS preset modes (Gaming/Streaming/Fair Share) require ZTE ZXHN H1601P QoS engine.',
+      messageAr:
+          'أوضاع QoS (الألعاب / البث / التوزيع العادل) تتطلب محرك QoS المدمج في راوتر ZTE ZXHN H1601P.',
+    );
+  }
+
+  @override
+  Future<void> setDeviceQos({
+    required String mac,
+    double? downloadMbps,
+    double? uploadMbps,
+    required DevicePriority priority,
+    String? hostname,
+  }) async {
+    throw const RouterException(
+      code: RouterErrorCode.unsupported,
+      messageEn:
+          'Per-device Download/Upload speed caps & priority require ZTE ZXHN H1601P QoS firmware.',
+      messageAr:
+          'تحديد سرعة Download/Upload والأولوية لكل جهاز يتطلب راوتر ZTE ZXHN H1601P.',
+    );
+  }
 }
 
 class _TransportResult {

@@ -16,6 +16,9 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.media.AudioManager
+import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.util.Base64
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -127,6 +130,32 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "playAlarm" -> {
+                        mainHandler.post {
+                            try {
+                                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                                val ringtone = if (uri != null) {
+                                    RingtoneManager.getRingtone(applicationContext, uri)
+                                } else {
+                                    null
+                                }
+                                if (ringtone != null) {
+                                    ringtone.play()
+                                } else {
+                                    val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90)
+                                    tg.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 450)
+                                }
+                            } catch (_: Throwable) {
+                                try {
+                                    val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90)
+                                    tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 350)
+                                } catch (_: Throwable) {}
+                            }
+                            result.success(true)
+                        }
+                    }
+
                     else -> result.notImplemented()
                 }
             }
@@ -232,7 +261,20 @@ class MainActivity : FlutterActivity() {
             try {
                 cm.flush()
                 val cookieUrl = webView.url ?: baseUrl
-                val cookie = cm.getCookie(cookieUrl) ?: cm.getCookie(baseUrl) ?: ""
+                val c1 = cm.getCookie(cookieUrl) ?: ""
+                val c2 = cm.getCookie(baseUrl) ?: ""
+                val mergedMap = linkedMapOf<String, String>()
+                for (raw in listOf(c2, c1)) {
+                    for (part in raw.split(";")) {
+                        val idx = part.indexOf("=")
+                        if (idx > 0) {
+                            val k = part.substring(0, idx).trim()
+                            val v = part.substring(idx + 1).trim()
+                            if (k.isNotEmpty() && v.isNotEmpty()) mergedMap[k] = v
+                        }
+                    }
+                }
+                val cookie = mergedMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
                 val enriched = payload.toMutableMap()
                 if ((enriched["cookie"] as? String).isNullOrEmpty() && cookie.isNotEmpty()) {
                     enriched["cookie"] = cookie
@@ -294,7 +336,15 @@ class MainActivity : FlutterActivity() {
               var username = $uJson;
               var password = $pJson;
               var submitted = false;
+              var submitTick = 0;
               var ticks = 0;
+
+              function unescapeHex(str) {
+                if (!str) return '';
+                return String(str).replace(/\\x([0-9a-fA-F]{2})/g, function(_, hex) {
+                  return String.fromCharCode(parseInt(hex, 16));
+                });
+              }
 
               function readTokens() {
                 var p = '', t = '', st = '', stmp = '';
@@ -311,16 +361,22 @@ class MainActivity : FlutterActivity() {
                   if (!t && mt) t = mt.getAttribute('content') || '';
                 } catch(_) {}
                 try {
-                  if (typeof _sessionTOKEN !== 'undefined' && _sessionTOKEN) st = String(_sessionTOKEN);
-                  if (typeof _sessionTmpToken !== 'undefined' && _sessionTmpToken) stmp = String(_sessionTmpToken);
+                  if (typeof _sessionTOKEN !== 'undefined' && _sessionTOKEN) st = unescapeHex(_sessionTOKEN);
+                  if (typeof _sessionTmpToken !== 'undefined' && _sessionTmpToken) stmp = unescapeHex(_sessionTmpToken);
                 } catch(_) {}
                 try {
+                  var html = document.documentElement ? document.documentElement.innerHTML : '';
                   if (!st) {
-                    var html = document.documentElement ? document.documentElement.innerHTML : '';
-                    var m1 = html.match(/_sessionTOKEN\s*=\s*['"]([^'"]+)['"]/);
-                    if (m1) st = m1[1];
-                    var m2 = html.match(/_sessionTmpToken\s*=\s*['"]([^'"]+)['"]/);
-                    if (m2) stmp = m2[1];
+                    var m1 = html.match(/_sessionTOKEN\s*[:=]\s*['"]([^'"]+)['"]/);
+                    if (m1) st = unescapeHex(m1[1]);
+                  }
+                  if (!stmp) {
+                    var m2 = html.match(/_sessionTmpToken\s*[:=]\s*['"]([^'"]+)['"]/);
+                    if (m2) stmp = unescapeHex(m2[1]);
+                  }
+                  if (!st) {
+                    var inp = document.querySelector('input[name="_sessionTOKEN"]');
+                    if (inp && inp.value) st = unescapeHex(inp.value);
                   }
                 } catch(_) {}
                 return { p: p, t: t, st: st, stmp: stmp };
@@ -389,15 +445,29 @@ class MainActivity : FlutterActivity() {
                     || document.getElementById('mmManager')
                     || document.getElementById('LogOffLnk')
                     || document.getElementById('logout')
+                    || document.getElementById('top_main_menu')
+                    || document.getElementById('template_page')
+                    || document.getElementById('mn_home')
                   );
 
-                  var loggedInDom = zteLoggedIn || (!loginWin && !passEl && (
+                  var huaweiLoggedIn = !!(
                     document.getElementById('wizard_wifi_title')
                     || location.href.indexOf('home.html') !== -1
                     || location.href.indexOf('advance.html') !== -1
                     || location.href.indexOf('content.html') !== -1
                     || document.querySelector('[id*="logout" i], .logout, #home_main, #main_page')
-                    || (submitted && ticks > 2)
+                  );
+
+                  var tkNow = readTokens();
+                  var hasSessionEvidence = !!(
+                    (document.cookie && (document.cookie.indexOf('SID=') !== -1 || document.cookie.indexOf('SessionID') !== -1))
+                    || tkNow.st
+                    || tkNow.stmp
+                    || tkNow.t
+                  );
+
+                  var loggedInDom = zteLoggedIn || (!loginWin && !passEl && (
+                    huaweiLoggedIn || (submitted && (ticks - submitTick) > 6 && hasSessionEvidence)
                   ));
 
                   if (loggedInDom) {
@@ -430,6 +500,7 @@ class MainActivity : FlutterActivity() {
                     setVal(userEl, username);
                     setVal(passEl, password);
                     submitted = true;
+                    submitTick = ticks;
                     setTimeout(function() {
                       try { btnEl.click(); } catch(_) {}
                     }, 200);

@@ -8,6 +8,26 @@ All notable changes and official releases for **Router Wizard** (formerly VodaCo
 
 ---
 
+## [v3.2.6] — 2026-12-26 — ZTE Login Fix (`SID_HTTPS_` Shell Acceptance) & Direct Homepage Lua Fallbacks
+
+### العربية
+- **إصلاح مشكلة عدم الدخول في `v3.2.5` على راوتر ZTE H188A (`https://192.168.1.1`):**
+  - منع تخزين الصفحات المفقودة (`_missingViews`) أثناء فحص الجلسة في تسجيل الدخول، ومسح `_missingViews` مع كل محاولة دخول حتى لا يحجب فحص الجلسة على المحاولة التالية أو WebView.
+  - قبول تسجيل الدخول فوراً عند تأكيد الراوتر (`login_need_refresh: true`) واستلام كوكي `SID_HTTPS_` وفتح الصفحة الرئيسية بدون نموذج الدخول (`loginForm=false`) دون حجب الدخول خطأً.
+  - السماح باستدعاء `menuData` مباشرةً للبيانات الأساسية (`devmgr_statusmgr_lua.lua`، `dsl_interface_status_lua.lua`، `wan_internetstatus_lua.lua`) حتى لو أعادت صفحة `menuView` حالة `404`، مع استمرار إيقاف الـ `404` لصفحات QoS الاختيارية.
+  - استخراج ملفات `.lua` المعلنة مباشرة داخل الصفحة الرئيسية `/` (مثل `accessdev_homepage_lua.lua` و`wlan_homepage_lua.lua`) واستخدامها كبديل مباشر لجلب الأجهزة وشبكات الواي فاي.
+  - ترقية زر **"نسخ التشخيص"** في شاشة الدخول لنسخ التقرير الكامل (60 سطراً + ملخص الاكتشاف) بدلاً من 10 أسطر فقط.
+
+### English
+- **Fixed ZTE H188A (`https://192.168.1.1`) Login Regression from `v3.2.5`:**
+  - Stopped `_verifySessionLive()` from poisoning `_missingViews` during login probes, and cleared `_missingViews` on every login/WebView attempt.
+  - Accepts login immediately when ZTE returns `login_need_refresh: true` + `SID*` cookie + authenticated `/` shell (`loginForm=false`), preventing false rejection on variants with renamed `menuView` tags.
+  - Allows direct `menuData` fetch after a 404 `menuView` for core status/DSL/WAN endpoints while keeping optional QoS/firewall 404 views short-circuited.
+  - Extracts homepage `.lua` tags directly from `GET /` (`_shellLuaTags`, `accessdev_homepage_lua.lua`, `wlan_homepage_lua.lua`) as direct fallbacks for Wi-Fi and connected devices.
+  - Upgraded `LoginScreen` "Copy Logs" button to export the full `buildDiagnosticsReport()` (60 lines + Discovery summary) instead of only 10 lines.
+
+---
+
 ## [v3.2.5] — 2026-12-26 — ZTE 404 Short-Circuit, Set-Cookie Protection, Clean Re-Auth & Expanded Diagnostics
 
 ### العربية

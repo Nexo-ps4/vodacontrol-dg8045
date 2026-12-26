@@ -47,6 +47,7 @@ class ZteH1601pClient implements RouterClient {
   // Dynamic menuView -> menuData tag discovery (supports H1601P, H188A V2/V2.1/V6, H288A, F670L, etc.)
   final Set<String> _discoveredMenuViews = {};
   final Set<String> _missingViews = {};
+  final List<String> _shellLuaTags = [];
   final Map<String, List<String>> _viewDataTags = {};
   String _wlanOnOffView = 'wlanBasic';
   String _wlanOnOffTag = 'wlan_wlanbasiconoff_lua.lua';
@@ -796,14 +797,8 @@ class ZteH1601pClient implements RouterClient {
   /// rather than returning `SessionTimeout`.
   Future<bool> _verifySessionLive() async {
     const checkTimeout = Duration(seconds: 5);
-    Future<bool> checkPair(String viewTag, String dataTag) async {
+    Future<bool> checkDirect(String dataTag) async {
       try {
-        final viewHtml = await _primeView(viewTag, customTimeout: checkTimeout);
-        if (viewHtml.isEmpty ||
-            isViewNotFound(viewHtml) ||
-            isSessionTimeout(viewHtml)) {
-          return false;
-        }
         final probe = await _rawRequest(
           'GET',
           '/?_type=menuData&_tag=$dataTag&_=${_ts()}',
@@ -823,6 +818,27 @@ class ZteH1601pClient implements RouterClient {
       return false;
     }
 
+    Future<bool> checkPair(String viewTag, String dataTag) async {
+      try {
+        // Do not poison _missingViews during login liveness probing, and still
+        // attempt the direct menuData tag even if menuView returned 404 (some
+        // ZTE firmwares serve menuData directly after `GET /`).
+        await _primeView(
+          viewTag,
+          customTimeout: checkTimeout,
+          recordMissing: false,
+        );
+        return await checkDirect(dataTag);
+      } catch (_) {}
+      return false;
+    }
+
+    // 1. Try any `.lua` menuData tags advertised directly by the authenticated `/` shell
+    for (final tag in _shellLuaTags.take(3)) {
+      if (await checkDirect(tag)) return true;
+    }
+
+    // 2. Standard ZTE V9+ view/data pairs
     if (await checkPair('statusMgr', 'devmgr_statusmgr_lua.lua')) return true;
     if (await checkPair('localNetStatus', 'accessdev_landevs_lua.lua')) {
       return true;
@@ -841,6 +857,8 @@ class ZteH1601pClient implements RouterClient {
 
   Future<void> _loginOnCurrentBase(RouterCredentials creds) async {
     _cookies['_TESTCOOKIESUPPORT'] = '1';
+    _missingViews.clear();
+    _shellLuaTags.clear();
 
     // 1. Fetch shell `/` to detect commConf, RSA pubkey, or redirect
     final root = await _rawRequest(
@@ -1005,42 +1023,48 @@ class ZteH1601pClient implements RouterClient {
       // Login succeeded if `login_need_refresh` is true OR there is no error message
       // (some ZTE builds omit `login_need_refresh` on success).
       if (needRefresh || (errMsg.isEmpty && !low.contains('incorrect') && !low.contains('fail') && !low.contains('wrong') && !low.contains('invalid'))) {
-        // Fetch authenticated shell `/` to capture fresh _sessionTOKEN, _sessionTmpToken & menuTree
+        // Fetch authenticated shell `/` to capture fresh _sessionTOKEN, _sessionTmpToken,
+        // menuTree, and directly advertised homepage `.lua` tags.
         var shellHasLoginForm = false;
         try {
           final authShell = await _rawRequest('GET', '/', isAjax: false);
           _inspectShellHtml(authShell.body);
           shellHasLoginForm = authShell.body.contains('Frm_Username');
+          for (final tag in extractAdvertisedLuaTags(authShell.body)) {
+            if (!_shellLuaTags.contains(tag)) _shellLuaTags.add(tag);
+          }
         } catch (_) {}
+
+        final hasSidCookie = _cookies.keys
+            .any((k) => k.toUpperCase().startsWith('SID'));
 
         _recordLog(
           'DISCOVER',
           'shell',
           200,
           'cookies=${_cookies.keys.join(",")} '
-          'views=${_discoveredMenuViews.take(12).join(",")} '
+          'shellLua=${_shellLuaTags.take(10).join(",")} '
+          'views=${_discoveredMenuViews.take(10).join(",")} '
           'enc=$_getEncode/$_setEncode/$_integCheck '
           'loginForm=$shellHasLoginForm',
         );
 
-        // Verify the session is genuinely active (prevents entering Dashboard with 0 devices!)
+        // Verify the session is genuinely active
         final live = await _verifySessionLive();
         if (live) return;
+
+        // If ZTE explicitly confirmed login (`needRefresh`), issued a `SID*`
+        // cookie, and `GET /` returned the authenticated shell (`!loginForm`),
+        // proceed directly instead of falsely blocking login when a variant
+        // renames its statusMgr/wlanBasic menuView tags.
+        if (needRefresh && hasSidCookie && !shellHasLoginForm) return;
 
         // If native SHA-256 cookie wasn't accepted by firmware, fall back to WebView once
         if (useNativeTransport) {
           final ok = await _tryWebViewFallback(creds);
           if (ok) return;
-          throw const RouterException(
-            code: RouterErrorCode.expired,
-            messageEn:
-                'ZTE router did not keep the login session active. Close any browser tab open on 192.168.1.1 and retry.',
-            messageAr:
-                'راوتر ZTE لم يحتفظ بجلسة الدخول نشطة. أغلق أي متصفح مفتوح على 192.168.1.1 ثم أعد المحاولة.',
-          );
         }
 
-        // Non-Android unit-test mock servers may omit statusMgr while returning needRefresh=1
         if (needRefresh) return;
       }
 
@@ -1139,6 +1163,8 @@ class ZteH1601pClient implements RouterClient {
     _cookies
       ..clear()
       ..['_TESTCOOKIESUPPORT'] = '1';
+    _missingViews.clear();
+    _shellLuaTags.clear();
     if (cookie.isNotEmpty) {
       for (final part in cookie.split(';')) {
         final idx = part.indexOf('=');
@@ -1152,6 +1178,7 @@ class ZteH1601pClient implements RouterClient {
     if (st.isNotEmpty) _sessionToken = unescapeJsHex(st);
     if (stmp.isNotEmpty) _sessionTmpToken = unescapeJsHex(stmp);
 
+    var shellHasLoginForm = true;
     try {
       final shell = await _rawRequest(
         'GET',
@@ -1160,10 +1187,16 @@ class ZteH1601pClient implements RouterClient {
         isAjax: false,
       );
       _inspectShellHtml(shell.body);
+      shellHasLoginForm = shell.body.contains('Frm_Username');
+      for (final tag in extractAdvertisedLuaTags(shell.body)) {
+        if (!_shellLuaTags.contains(tag)) _shellLuaTags.add(tag);
+      }
     } catch (_) {}
 
     final live = await _verifySessionLive();
-    if (!live) {
+    final hasSidCookie =
+        _cookies.keys.any((k) => k.toUpperCase().startsWith('SID'));
+    if (!live && !(hasSidCookie && !shellHasLoginForm)) {
       throw const RouterException(
         code: RouterErrorCode.expired,
         messageEn:
@@ -1251,9 +1284,10 @@ class ZteH1601pClient implements RouterClient {
   Future<String> _primeView(
     String viewTag, {
     bool withMenu3 = true,
+    bool recordMissing = true,
     Duration? customTimeout,
   }) async {
-    if (_missingViews.contains(viewTag)) return '';
+    if (recordMissing && _missingViews.contains(viewTag)) return '';
     final extra = withMenu3 ? '&Menu3Location=0' : '';
     final resp = await _rawRequest(
       'GET',
@@ -1261,7 +1295,7 @@ class ZteH1601pClient implements RouterClient {
       customTimeout: customTimeout,
     );
     if (resp.status == 404 || isViewNotFound(resp.body)) {
-      _missingViews.add(viewTag);
+      if (recordMissing) _missingViews.add(viewTag);
       return '';
     }
     _inspectShellHtml(resp.body);
@@ -1437,6 +1471,31 @@ class ZteH1601pClient implements RouterClient {
       }
     }
 
+    // 3. Direct shell-context fallback for firmwares serving homepage/WLAN data after `GET /`
+    if (ssidXml == null) {
+      final directTags = <String>{
+        ..._shellLuaTags.where((t) {
+          final l = t.toLowerCase();
+          return l.contains('wlan') || l.contains('wifi') || l.contains('ssid');
+        }),
+        'wlan_homepage_lua.lua',
+        'wlan_wlanssidconf_lua.lua',
+        'wlan_wlansssidconf_lua.lua',
+      };
+      for (final tag in directTags) {
+        final xml = await _fetchDirectData(tag);
+        if (xml == null || xml.isEmpty) continue;
+        if (xml.contains('OBJ_WLANAP_ID') ||
+            xml.contains('OBJ_WLANPSK_ID') ||
+            xml.contains('<ParaName>ESSID</ParaName>')) {
+          ssidXml = xml;
+          ssidToken = _sessionTmpToken;
+          _wlanSsidTag = tag;
+          break;
+        }
+      }
+    }
+
     _recordLog(
       'DISCOVER',
       'wifi',
@@ -1557,6 +1616,35 @@ class ZteH1601pClient implements RouterClient {
       }
     }
 
+    // 3. Direct shell-context fallback for firmwares serving homepage device XML after `GET /`
+    if (!payloads.any(
+      (p) => p.xml.contains('MACAddress') || p.xml.contains('MacAddress'),
+    )) {
+      final directDevTags = <String>{
+        ..._shellLuaTags.where((t) {
+          final l = t.toLowerCase();
+          return l.contains('accessdev') ||
+              l.contains('dev') ||
+              l.contains('client') ||
+              l.contains('home');
+        }),
+        'accessdev_homepage_lua.lua',
+        'accessdev_ssiddev_lua.lua',
+        'accessdev_landevs_lua.lua',
+      };
+      for (final tag in directDevTags) {
+        final xml = await _fetchDirectData(tag);
+        if (xml != null &&
+            xml.isNotEmpty &&
+            (xml.contains('MACAddress') ||
+                xml.contains('MacAddress') ||
+                xml.contains('OBJ_ACCESSDEV_ID') ||
+                xml.contains('OBJ_WLAN_AD_ID'))) {
+          payloads.add((tag: tag, xml: xml));
+        }
+      }
+    }
+
     _recordLog(
       'DISCOVER',
       'devices',
@@ -1572,10 +1660,11 @@ class ZteH1601pClient implements RouterClient {
     String dataTag, {
     String extraQuery = '',
     bool retry = true,
+    bool allowDirectOn404 = false,
     Duration? customTimeout,
   }) async {
     final viewHtml = await _primeView(viewTag, customTimeout: customTimeout);
-    if (viewHtml.isEmpty || isViewNotFound(viewHtml)) {
+    if ((viewHtml.isEmpty || isViewNotFound(viewHtml)) && !allowDirectOn404) {
       return '';
     }
     if (isSessionTimeout(viewHtml) && retry) {
@@ -1585,6 +1674,7 @@ class ZteH1601pClient implements RouterClient {
         dataTag,
         extraQuery: extraQuery,
         retry: false,
+        allowDirectOn404: allowDirectOn404,
         customTimeout: customTimeout,
       );
     }
@@ -1602,6 +1692,7 @@ class ZteH1601pClient implements RouterClient {
         dataTag,
         extraQuery: extraQuery,
         retry: false,
+        allowDirectOn404: allowDirectOn404,
         customTimeout: customTimeout,
       );
     }
@@ -1777,6 +1868,7 @@ class ZteH1601pClient implements RouterClient {
     String dataTag, {
     String extraQuery = '',
     bool allowReauth = false,
+    bool allowDirectOn404 = false,
     Duration customTimeout = const Duration(seconds: 6),
   }) async {
     try {
@@ -1785,6 +1877,7 @@ class ZteH1601pClient implements RouterClient {
         dataTag,
         extraQuery: extraQuery,
         retry: allowReauth,
+        allowDirectOn404: allowDirectOn404,
         customTimeout: customTimeout,
       );
       if (xml.isEmpty || isSessionTimeout(xml)) return null;
@@ -1824,11 +1917,16 @@ class ZteH1601pClient implements RouterClient {
       'statusMgr',
       'devmgr_statusmgr_lua.lua',
       allowReauth: true,
+      allowDirectOn404: true,
     );
     final info = _parseRouterInfo(infoXml ?? '');
 
     // 2. VDSL2 / DSL Line Stats
-    final dslXml = await _safeGet('dslWanStatus', 'dsl_interface_status_lua.lua');
+    final dslXml = await _safeGet(
+      'dslWanStatus',
+      'dsl_interface_status_lua.lua',
+      allowDirectOn404: true,
+    );
     final dsl = _parseDslStats(dslXml ?? '');
 
     // 3. WAN Internet Status (try DSL uplink=1 then Ethernet uplink=2)
@@ -1836,6 +1934,7 @@ class ZteH1601pClient implements RouterClient {
       'dslWanStatus',
       'wan_internetstatus_lua.lua',
       extraQuery: '&TypeUplink=1&pageType=1',
+      allowDirectOn404: true,
     );
     _lastWanUplink = '1';
     if (wanXml == null || !wanXml.contains('ID_WAN_COMFIG')) {
@@ -1843,6 +1942,7 @@ class ZteH1601pClient implements RouterClient {
         'ethWanStatus',
         'wan_internetstatus_lua.lua',
         extraQuery: '&TypeUplink=2&pageType=1',
+        allowDirectOn404: true,
       );
       _lastWanUplink = '2';
     }

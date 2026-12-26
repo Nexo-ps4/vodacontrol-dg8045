@@ -611,11 +611,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             alignment: AlignmentDirectional.centerEnd,
                             child: TextButton.icon(
                               onPressed: () {
-                                final dump = c.apiLogs
-                                    .take(10)
-                                    .map((l) =>
-                                        '${l.method} ${l.path} [${l.statusCode ?? "ERR"}] ${l.summary}')
-                                    .join('\n');
+                                final dump = c.buildDiagnosticsReport();
                                 Clipboard.setData(ClipboardData(text: dump));
                                 showVividSnack(context, s.copiedMsg);
                               },

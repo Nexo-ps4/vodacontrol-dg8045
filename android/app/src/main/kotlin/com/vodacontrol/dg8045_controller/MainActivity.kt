@@ -854,7 +854,13 @@ class MainActivity : FlutterActivity() {
             while (true) {
                 val key = conn.getHeaderFieldKey(idx)
                 val value = conn.getHeaderField(idx)
-                if (key == null && value == null) break
+                if (key == null && value == null) {
+                    if (idx == 0) {
+                        idx++
+                        continue
+                    }
+                    break
+                }
                 if (key != null && value != null) {
                     when {
                         key.equals("Set-Cookie", ignoreCase = true) -> setCookies.add(value)

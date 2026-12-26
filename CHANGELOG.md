@@ -8,6 +8,24 @@ All notable changes and official releases for **Router Wizard** (formerly VodaCo
 
 ---
 
+## [v3.2.9] — 2026-12-26 — ZTE H1601P Post-Login Gate Handling (`login_preempt` / `login_changepwd`) & X-Ray Diagnostics
+
+### العربية
+- **دعم صفحات ما بعد الدخول لراوتر ZTE ZXHN H1601P (إصدار 2026) وباقي راوترات ZTE V9+:**
+  - **تجاوز تلقائي لصفحة تعارض الجلسات (`login_preempt`):** عند وجود جلسة أخرى مفتوحة على الراوتر، يقوم التطبيق تلقائياً بإرسال طلب `login_preempt` (أو الضغط على `#Btn_apply` داخل WebView) لفتح الجلسة وقراءة الأجهزة والواي فاي مباشرة.
+  - **تجاوز شاشة تغيير كلمة السر الافتراضية (`login_changepwd`):** عند الدخول بكلمة السر الافتراضية المكتوبة على ظهر الراوتر الجديد، يتخطى التطبيق الشاشة تلقائياً إذا كانت اختيارية (`changepwd_cancel`) أو يعرض رسالة واضحة ومباشرة إذا كان الراوتر يفرض تغييرها أول مرة عبر لوحة المتصفح.
+  - **ضبط كوكي HTTPS (`_TESTCOOKIESUPPORT_HTTPS_`):** إرسال الكوكي الصحيح حسب البروتوكول (`https://` مقابل `http://`) بدون خلط.
+  - **تشخيص X-Ray شامل:** تسجيل عنوان الصفحة ومعرّفات العناصر والنص الظاهر في `DISCOVER shell` وعند انتهاء مهلة WebView لتسريع تشخيص أي تخصيص من شركات الإنترنت.
+
+### English
+- **ZTE ZXHN H1601P (2026) & ZTE V9+ Post-Login Gate Handling:**
+  - **Auto-Preempt Conflicting Sessions (`login_preempt`):** Automatically detects `preempt_sessid` on post-login `GET /` (both native HTTP and WebView) and completes the `login_preempt` handshake so `menuView`/`menuData` stop returning `404`/`SessionTimeout`.
+  - **First-Login Default Password Gate (`login_changepwd`):** Automatically skips optional default-password prompts (`action=changepwd_cancel` / `#Btn_cancel`) and surfaces a clear bilingual prompt when firmware mandates changing the factory password first.
+  - **HTTPS Cookie Hygiene:** Uses `_TESTCOOKIESUPPORT_HTTPS_=1` exclusively on HTTPS hosts and `_TESTCOOKIESUPPORT=1` on HTTP hosts.
+  - **X-Ray Diagnostics:** Captures page title, element IDs, inputs, and visible body text snippets in both `DISCOVER shell` and WebView timeout logs.
+
+---
+
 ## [v3.2.8] — 2026-12-26 — Off-Screen WebView Layout Fix, Faster Probes & Timeout Log Preservation
 
 ### العربية

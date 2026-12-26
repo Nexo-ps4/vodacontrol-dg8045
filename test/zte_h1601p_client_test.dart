@@ -1307,5 +1307,192 @@ void main() {
       await client.reboot();
       expect(rebootedWithSessTok, isTrue);
     });
+
+    test('ZTE login auto-preempts conflicting session (login_preempt) and loads data', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final url = 'http://127.0.0.1:${server.port}';
+
+      var stage = 'logged_out';
+      var preemptedSid = '';
+
+      server.listen((req) async {
+        final q = req.uri.queryParameters;
+        final type = q['_type'] ?? '';
+        final tag = q['_tag'] ?? '';
+        final rawBody = await utf8.decoder.bind(req).join();
+        final form = rawBody.isNotEmpty
+            ? Uri.splitQueryString(rawBody)
+            : <String, String>{};
+        void send(String body) {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.text
+            ..write(body);
+          req.response.close();
+        }
+
+        if (type.isEmpty) {
+          if (stage == 'preempt') {
+            send('<html><head><title>ZXHN H1601P</title></head><body>'
+                '<div id="loginWrapper"><span id="login_warn_span">Another user is configuring the device!</span>'
+                '<input type="radio" name="preempt_sessid" value=abc123def4567890abc123def4567890 checked/>'
+                '<input type="button" id="Btn_apply" value="OK"/></div></body></html>');
+            return;
+          }
+          if (stage == 'logined') {
+            send('<html><head><title>ZXHN H1601P</title></head><body>'
+                '<script>var _sessionTmpToken="tok_live";</script><div id="mmHome"></div></body></html>');
+            return;
+          }
+          send('<html><head><title>ZXHN H1601P</title></head><body>Login</body></html>');
+          return;
+        }
+        if (type == 'loginData' && tag == 'login_entry') {
+          if (req.method == 'POST') {
+            stage = 'preempt';
+            req.response.headers.add('Set-Cookie', 'SID=${'b' * 64}; Path=/');
+            send(jsonEncode({'login_need_refresh': true, 'sess_token': 'sess_tok_2', 'loginErrType': ''}));
+            return;
+          }
+          send(jsonEncode({'lockingTime': 0, 'sess_token': 'sess_tok_1', 'loginErrMsg': ''}));
+          return;
+        }
+        if (type == 'loginData' && tag == 'login_token') {
+          send('<ajax_response_xml_root>88776655</ajax_response_xml_root>');
+          return;
+        }
+        if (type == 'loginData' && tag == 'login_preempt' && req.method == 'POST') {
+          preemptedSid = form['preempt_sessid'] ?? '';
+          if (form['action'] == 'preempt' && preemptedSid.isNotEmpty) {
+            stage = 'logined';
+            send(jsonEncode({'login_need_refresh': true}));
+            return;
+          }
+          send(jsonEncode({'login_need_refresh': false}));
+          return;
+        }
+        if (stage != 'logined') {
+          if (type == 'menuView') {
+            send('<html><head><title>404 Not Found</title><script>var t = document.getElementById("tipLayer");</script></head></html>');
+          } else {
+            send('<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>');
+          }
+          return;
+        }
+        if (type == 'menuView') {
+          send('<html><script>var _sessionTmpToken="tok_live";</script></html>');
+          return;
+        }
+        if (type == 'menuData' && tag == 'devmgr_statusmgr_lua.lua') {
+          send('<ajax_response_xml_root><OBJ_DEVINFO_ID><Instance>'
+              '<ParaName>ModelName</ParaName><ParaValue>ZXHN H1601P</ParaValue>'
+              '<ParaName>SoftwareVer</ParaName><ParaValue>V9.0.2P2_VDF</ParaValue>'
+              '</Instance></OBJ_DEVINFO_ID></ajax_response_xml_root>');
+          return;
+        }
+        send('<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+      });
+
+      final client = ZteH1601pClient(useNativeTransport: false);
+      addTearDown(client.dispose);
+      await client.login(RouterCredentials(host: url, username: 'vodafone', password: 'secret'));
+      expect(preemptedSid, 'abc123def4567890abc123def4567890');
+      final snap = await client.fetchAll();
+      expect(snap.info.model, contains('H1601P'));
+    });
+
+    test('ZTE login skips optional chpwd (changepwd_cancel) and surfaces mandatory chpwd', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final url = 'http://127.0.0.1:${server.port}';
+
+      var mandatory = false;
+      var stage = 'logged_out';
+      var skippedChpwd = false;
+
+      server.listen((req) async {
+        final q = req.uri.queryParameters;
+        final type = q['_type'] ?? '';
+        final tag = q['_tag'] ?? '';
+        final rawBody = await utf8.decoder.bind(req).join();
+        final form = rawBody.isNotEmpty
+            ? Uri.splitQueryString(rawBody)
+            : <String, String>{};
+        void send(String body) {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.text
+            ..write(body);
+          req.response.close();
+        }
+
+        if (type.isEmpty) {
+          if (stage == 'chpwd') {
+            final cancelHtml = mandatory
+                ? ''
+                : '<input type="button" id="Btn_cancel" value="Cancel"/>';
+            send('<html><head><title>ZXHN H1601P</title></head><body>'
+                '<form id="fLogin"><input type="hidden" id="_sessionTOKEN" value="chpwd_tok"/>'
+                '<input id="NewPassword" type="password"/></form>'
+                '$cancelHtml<input type="button" id="Btn_apply" value="Apply"/>'
+                '<script>\$.post("/?_type=loginData&_tag=login_changepwd");</script></body></html>');
+            return;
+          }
+          send('<html><head><title>ZXHN H1601P</title></head><body><div id="mmHome"></div></body></html>');
+          return;
+        }
+        if (type == 'loginData' && tag == 'login_entry') {
+          if (req.method == 'POST') {
+            stage = 'chpwd';
+            req.response.headers.add('Set-Cookie', 'SID=${'c' * 64}; Path=/');
+            send(jsonEncode({'login_need_refresh': true, 'sess_token': 'sess_2', 'loginErrType': ''}));
+            return;
+          }
+          send(jsonEncode({'lockingTime': 0, 'sess_token': 'sess_1', 'loginErrMsg': ''}));
+          return;
+        }
+        if (type == 'loginData' && tag == 'login_token') {
+          send('<ajax_response_xml_root>11223344</ajax_response_xml_root>');
+          return;
+        }
+        if (type == 'loginData' && tag == 'login_changepwd' && req.method == 'POST') {
+          if (form['action'] == 'changepwd_cancel') {
+            skippedChpwd = true;
+            stage = 'logined';
+            send(jsonEncode({'login_need_refresh': true}));
+            return;
+          }
+          send(jsonEncode({'login_need_refresh': false}));
+          return;
+        }
+        if (stage != 'logined') {
+          send('<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>');
+          return;
+        }
+        if (type == 'menuView') {
+          send('<html><script>var _sessionTmpToken="tok_ok";</script></html>');
+          return;
+        }
+        send('<ajax_response_xml_root><OBJ_DEVINFO_ID><Instance>'
+            '<ParaName>ModelName</ParaName><ParaValue>ZXHN H1601P</ParaValue>'
+            '</Instance></OBJ_DEVINFO_ID></ajax_response_xml_root>');
+      });
+
+      final client1 = ZteH1601pClient(useNativeTransport: false);
+      addTearDown(client1.dispose);
+      await client1.login(RouterCredentials(host: url, username: 'vodafone', password: 'secret'));
+      expect(skippedChpwd, isTrue);
+
+      // Now test mandatory password change (no Btn_cancel)
+      mandatory = true;
+      stage = 'logged_out';
+      final client2 = ZteH1601pClient(useNativeTransport: false);
+      addTearDown(client2.dispose);
+      await expectLater(
+        () => client2.login(RouterCredentials(host: url, username: 'vodafone', password: 'secret')),
+        throwsA(isA<RouterException>().having((e) => e.code, 'code', RouterErrorCode.rejected)),
+      );
+    });
   });
 }

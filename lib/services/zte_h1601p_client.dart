@@ -457,14 +457,23 @@ class ZteH1601pClient implements RouterClient {
         method: method,
         path: path,
         statusCode: status,
-        summary: summary.length > 260 ? '${summary.substring(0, 260)}...' : summary,
+        summary: () {
+          final maxLen = (method == 'DISCOVER' || method == 'WEBVIEW') ? 480 : 260;
+          return summary.length > maxLen ? '${summary.substring(0, maxLen)}...' : summary;
+        }(),
       ),
     );
     if (_logs.length > 120) _logs.removeLast();
   }
 
   String _cookieHeader() {
-    _cookies.putIfAbsent('_TESTCOOKIESUPPORT', () => '1');
+    final isHttps = _baseUrl.startsWith('https://');
+    if (isHttps) {
+      _cookies.remove('_TESTCOOKIESUPPORT');
+      _cookies.putIfAbsent('_TESTCOOKIESUPPORT_HTTPS_', () => '1');
+    } else {
+      _cookies.putIfAbsent('_TESTCOOKIESUPPORT', () => '1');
+    }
     return _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
   }
 
@@ -483,7 +492,9 @@ class ZteH1601pClient implements RouterClient {
           lowRaw.contains('expires=thu, 01 jan 1970') ||
           lowRaw.contains('expires=thu, 01-jan-1970');
       if (val.isEmpty || val.toLowerCase() == 'deleted' || isExpired) {
-        if (name != '_TESTCOOKIESUPPORT' && !setInThisResp.contains(name)) {
+        if (name != '_TESTCOOKIESUPPORT' &&
+            name != '_TESTCOOKIESUPPORT_HTTPS_' &&
+            !setInThisResp.contains(name)) {
           _cookies.remove(name);
         }
       } else {
@@ -767,7 +778,8 @@ class ZteH1601pClient implements RouterClient {
         lastErr = e;
         if (e.code == RouterErrorCode.badCredentials ||
             e.code == RouterErrorCode.locked ||
-            e.code == RouterErrorCode.sessionBusy) {
+            e.code == RouterErrorCode.sessionBusy ||
+            e.code == RouterErrorCode.rejected) {
           rethrow;
         }
       }
@@ -1008,24 +1020,33 @@ class ZteH1601pClient implements RouterClient {
       if (needRefresh || (errMsg.isEmpty && !low.contains('incorrect') && !low.contains('fail') && !low.contains('wrong') && !low.contains('invalid'))) {
         // Fetch authenticated shell `/` to capture fresh _sessionTOKEN, _sessionTmpToken,
         // menuTree, and directly advertised homepage `.lua` tags.
-        var shellHasLoginForm = false;
-        var scriptSrcs = '';
+        var shellBody = '';
         try {
           final authShell = await _rawRequest('GET', '/', isAjax: false);
-          _inspectShellHtml(authShell.body);
-          shellHasLoginForm = authShell.body.contains('Frm_Username');
-          for (final tag in extractAdvertisedLuaTags(authShell.body)) {
+          shellBody = authShell.body;
+          _inspectShellHtml(shellBody);
+          // Handle ZTE V9+ post-login gates (`login_preempt` / `login_changepwd`)
+          final postGateBody = await _handlePostLoginGate(shellBody, creds);
+          if (postGateBody != null) {
+            shellBody = postGateBody;
+            _inspectShellHtml(shellBody);
+          }
+          for (final tag in extractAdvertisedLuaTags(shellBody)) {
             if (!_shellLuaTags.contains(tag)) _shellLuaTags.add(tag);
           }
-          scriptSrcs = RegExp(
-            r'''src=["']([^"']+\.js[^"']*)["']''',
-            caseSensitive: false,
-          )
-              .allMatches(authShell.body)
-              .map((m) => m.group(1)!)
-              .take(6)
-              .join(',');
+        } on RouterException {
+          rethrow;
         } catch (_) {}
+
+        final shellHasLoginForm = shellBody.contains('Frm_Username');
+        final scriptSrcs = RegExp(
+          r'''src=["']([^"']+\.js[^"']*)["']''',
+          caseSensitive: false,
+        )
+            .allMatches(shellBody)
+            .map((m) => m.group(1)!)
+            .take(6)
+            .join(',');
 
         final sidKey = _cookies.keys
             .where((k) => k.toUpperCase().startsWith('SID'))
@@ -1037,11 +1058,13 @@ class ZteH1601pClient implements RouterClient {
           'shell',
           200,
           'cookies=${_cookies.keys.join(",")} sidLen=$sidLen '
-          'shellLua=${_shellLuaTags.take(8).join(",")} '
-          'views=${_discoveredMenuViews.take(8).join(",")} '
+          'len=${shellBody.length} '
+          'shellLua=${_shellLuaTags.take(6).join(",")} '
+          'views=${_discoveredMenuViews.take(6).join(",")} '
           'scripts=$scriptSrcs '
           'enc=$_getEncode/$_setEncode/$_integCheck '
-          'loginForm=$shellHasLoginForm',
+          'loginForm=$shellHasLoginForm '
+          '${_summarizeShellForDiag(shellBody)}',
         );
 
         // 1. Verify the native HTTP session is genuinely active
@@ -1089,10 +1112,157 @@ class ZteH1601pClient implements RouterClient {
     );
   }
 
+  /// Handles ZTE V9+ post-login interstitial pages rendered by `GET /` after
+  /// `login_entry` returns `login_need_refresh: true`:
+  /// - `login_preempt_t.lp` (another IP holds an active admin session -> auto-preempt)
+  /// - `login_chpwd_t.lp` (first-login default password prompt -> skip if optional,
+  ///   or throw a clear localized guidance error if mandatory)
+  Future<String?> _handlePostLoginGate(
+    String shellHtml,
+    RouterCredentials creds,
+  ) async {
+    if (shellHtml.isEmpty) return null;
+
+    // 1. Session conflict / preempt page (`login_preempt_t.lp`)
+    if (shellHtml.contains('preempt_sessid') ||
+        shellHtml.contains('login_preempt')) {
+      final m = RegExp(
+            r'''name=["']?preempt_sessid["']?[^>]*value=["']?([A-Za-z0-9_\-]+)["']?''',
+            caseSensitive: false,
+          ).firstMatch(shellHtml) ??
+          RegExp(
+            r'''value=["']?([A-Za-z0-9_\-]{16,})["']?[^>]*name=["']?preempt_sessid["']?''',
+            caseSensitive: false,
+          ).firstMatch(shellHtml);
+      final targetSid = m?.group(1)?.trim() ?? '';
+      if (targetSid.isNotEmpty) {
+        final form = encodeZteForm([
+          MapEntry('preempt_sessid', targetSid),
+          const MapEntry('action', 'preempt'),
+          if (_sessionToken.isNotEmpty) MapEntry('_sessionTOKEN', _sessionToken),
+        ]);
+        await _rawRequest(
+          'POST',
+          '/?_type=loginData&_tag=login_preempt',
+          formBody: form,
+        );
+        _recordLog(
+          'DISCOVER',
+          'gate',
+          200,
+          'Auto-preempted conflicting ZTE session',
+        );
+        final refreshed = await _rawRequest('GET', '/', isAjax: false);
+        return refreshed.body;
+      }
+    }
+
+    // 2. First-login default password change gate (`login_chpwd_t.lp`)
+    final isChpwdPage = shellHtml.contains('login_changepwd') ||
+        shellHtml.contains('changepwd_cancel') ||
+        (shellHtml.contains('NewPassword') && shellHtml.contains('fLogin'));
+    if (isChpwdPage) {
+      final hasCancel = shellHtml.contains('Btn_cancel') ||
+          shellHtml.contains('changepwd_cancel');
+      final tokMatch = RegExp(
+        r'''id=["']_sessionTOKEN["'][^>]*value=["']([^"']+)["']''',
+        caseSensitive: false,
+      ).firstMatch(shellHtml);
+      final pageToken = tokMatch?.group(1)?.trim() ?? _sessionToken;
+      if (hasCancel) {
+        final form = encodeZteForm([
+          const MapEntry('action', 'changepwd_cancel'),
+          if (pageToken.isNotEmpty) MapEntry('_sessionTOKEN', pageToken),
+          MapEntry('Username', creds.username),
+          const MapEntry('Password', ''),
+          const MapEntry('NewPassword', ''),
+        ]);
+        final resp = await _rawRequest(
+          'POST',
+          '/?_type=loginData&_tag=login_changepwd',
+          formBody: form,
+        );
+        _recordLog(
+          'DISCOVER',
+          'gate',
+          200,
+          'Skipped optional ZTE default password change (${resp.status})',
+        );
+        final refreshed = await _rawRequest('GET', '/', isAjax: false);
+        // If router still keeps us on chpwd (chpwdMode == required), inform user clearly
+        if (refreshed.body.contains('login_changepwd') &&
+            !refreshed.body.contains('Btn_cancel')) {
+          throw const RouterException(
+            code: RouterErrorCode.rejected,
+            messageEn:
+                'Your ZTE router requires changing the factory default password on first login. Tap "Open Router Web Panel" below, set a new admin password, then log in again with the new password.',
+            messageAr:
+                'راوتر ZTE يطلب تغيير كلمة سر الدخول الافتراضية أول مرة قبل السماح بالتحكم. اضغط «فتح لوحة الراوتر بالمتصفح» بالأسفل، غيّر كلمة السر، ثم سجّل الدخول بكلمة السر الجديدة.',
+          );
+        }
+        return refreshed.body;
+      } else {
+        _recordLog(
+          'DISCOVER',
+          'gate',
+          403,
+          'Mandatory ZTE default password change required (no Btn_cancel)',
+        );
+        throw const RouterException(
+          code: RouterErrorCode.rejected,
+          messageEn:
+              'Your ZTE router requires changing the factory default password on first login. Tap "Open Router Web Panel" below, set a new admin password, then log in again with the new password.',
+          messageAr:
+              'راوتر ZTE يطلب تغيير كلمة سر الدخول الافتراضية أول مرة قبل السماح بالتحكم. اضغط «فتح لوحة الراوتر بالمتصفح» بالأسفل، غيّر كلمة السر، ثم سجّل الدخول بكلمة السر الجديدة.',
+        );
+      }
+    }
+
+    return null;
+  }
+
+  /// Extracts compact X-ray diagnostics (`title`, element `ids`, and visible body
+  /// text or script hint) from an authenticated `/` shell without exposing secrets.
+  static String _summarizeShellForDiag(String html) {
+    if (html.isEmpty) return 'empty=true';
+    final title = RegExp(r'<title[^>]*>([^<]*)</title>', caseSensitive: false)
+            .firstMatch(html)
+            ?.group(1)
+            ?.trim() ??
+        '';
+    final ids = RegExp(r'''\bid=["']([A-Za-z0-9_\-]{2,32})["']''')
+        .allMatches(html)
+        .map((m) => m.group(1)!)
+        .toSet()
+        .take(10)
+        .join(',');
+    final noScripts = html
+        .replaceAll(RegExp(r'<script[\s\S]*?</script>', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'<style[\s\S]*?</style>', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'<[^>]+>'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final textHint =
+        noScripts.length > 110 ? '${noScripts.substring(0, 110)}...' : noScripts;
+    var extra = '';
+    if (textHint.isEmpty) {
+      final loc = RegExp(
+        r'''(?:location(?:\.href)?\s*=\s*["']([^"']+)["']|url=([^"'\s>]+))''',
+        caseSensitive: false,
+      ).firstMatch(html);
+      final redir = loc?.group(1) ?? loc?.group(2) ?? '';
+      if (redir.isNotEmpty) extra = ' redir=$redir';
+    }
+    return 'title=$title ids=$ids text="$textHint"$extra';
+  }
+
   Future<bool> _tryWebViewFallback(RouterCredentials creds) async {
     try {
       await _loginViaWebView(creds);
       return true;
+    } on RouterException catch (e) {
+      if (e.code == RouterErrorCode.rejected) rethrow;
+      return false;
     } catch (_) {
       return false;
     }
@@ -1106,8 +1276,8 @@ class ZteH1601pClient implements RouterClient {
         'baseUrl': _baseUrl,
         'username': creds.username,
         'password': creds.password,
-        'timeoutMs': 10000,
-      }).timeout(const Duration(seconds: 12));
+        'timeoutMs': 12000,
+      }).timeout(const Duration(seconds: 14));
     } on TimeoutException {
       _recordLog('WEBVIEW', _baseUrl, 408, 'timeout: WebView login timed out');
       throw const RouterException(
@@ -1129,6 +1299,15 @@ class ZteH1601pClient implements RouterClient {
       '$status: $msg${debug.isNotEmpty ? " [$debug]" : ""}',
     );
 
+    if (status == 'chpwd_required') {
+      throw const RouterException(
+        code: RouterErrorCode.rejected,
+        messageEn:
+            'Your ZTE router requires changing the factory default password on first login. Tap "Open Router Web Panel" below, set a new admin password, then log in again with the new password.',
+        messageAr:
+            'راوتر ZTE يطلب تغيير كلمة سر الدخول الافتراضية أول مرة قبل السماح بالتحكم. اضغط «فتح لوحة الراوتر بالمتصفح» بالأسفل، غيّر كلمة السر، ثم سجّل الدخول بكلمة السر الجديدة.',
+      );
+    }
     if (status == 'locked') {
       throw RouterException(
         code: RouterErrorCode.locked,

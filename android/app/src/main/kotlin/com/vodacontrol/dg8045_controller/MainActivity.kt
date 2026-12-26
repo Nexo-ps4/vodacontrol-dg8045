@@ -602,7 +602,9 @@ class MainActivity : FlutterActivity() {
                     || document.querySelector('input[type="password"]');
                   var btnEl = document.getElementById('loginbtn')
                     || document.getElementById('LoginId')
-                    || document.querySelector('button[type="submit"], input[type="submit"], input[id*="login" i], button[id*="login" i], a[id*="login" i]');
+                    || document.getElementById('Btn_Login')
+                    || document.getElementById('Frm_Login')
+                    || document.querySelector('.loginBtn input[type="submit"], .loginBtn input[type="button"], .loginBtn button, button[type="submit"], input[type="submit"], input[id*="login" i], button[id*="login" i], a[id*="login" i], input[value*="Login" i]');
                   var forceBtn = document.getElementById('setfirstbutton');
                   var errEl = document.getElementById('errorCategory')
                     || document.getElementById('login_error_hint')
@@ -623,6 +625,28 @@ class MainActivity : FlutterActivity() {
                       cur = cur.parentElement;
                     }
                     return true;
+                  }
+
+                  // Handle ZTE preempt session page (login_preempt_t.lp)
+                  var preemptRadio = document.querySelector('input[name="preempt_sessid"]');
+                  var applyGateBtn = document.getElementById('Btn_apply');
+                  if (preemptRadio && applyGateBtn && isVis(applyGateBtn)) {
+                    if (!preemptRadio.checked) preemptRadio.checked = true;
+                    applyGateBtn.click();
+                    return;
+                  }
+
+                  // Handle ZTE first-login default password change gate (login_chpwd_t.lp)
+                  var newPwdEl = document.getElementById('NewPassword');
+                  if (newPwdEl && isVis(newPwdEl)) {
+                    var cancelGateBtn = document.getElementById('Btn_cancel');
+                    if (cancelGateBtn && isVis(cancelGateBtn)) {
+                      cancelGateBtn.click();
+                      return;
+                    } else if (ticks > 3) {
+                      send('chpwd_required', 'Router requires changing the default password first');
+                      return;
+                    }
                   }
 
                   var passVisible = isVis(passEl);
@@ -781,13 +805,61 @@ class MainActivity : FlutterActivity() {
         }
 
         timeoutRunnable = Runnable {
-            cleanupAndReply(
-                mapOf(
-                    "status" to "timeout",
-                    "message" to "WebView login timed out (${timeoutMs}ms)",
-                    "debug" to (webView.url ?: baseUrl),
-                ),
-            )
+            val fallbackReply = Runnable {
+                cleanupAndReply(
+                    mapOf(
+                        "status" to "timeout",
+                        "message" to "WebView login timed out (${timeoutMs}ms)",
+                        "debug" to (webView.url ?: baseUrl),
+                    ),
+                )
+            }
+            mainHandler.postDelayed(fallbackReply, 450L)
+            try {
+                webView.evaluateJavascript(
+                    """(function(){
+                        try {
+                          var ids = [];
+                          var all = document.querySelectorAll('[id]');
+                          for (var i = 0; i < all.length && ids.length < 12; i++) {
+                            if (all[i].id) ids.push(all[i].id);
+                          }
+                          var inps = [];
+                          var inpEls = document.querySelectorAll('input,button');
+                          for (var j = 0; j < inpEls.length && inps.length < 8; j++) {
+                            inps.push((inpEls[j].id || inpEls[j].name || inpEls[j].type || inpEls[j].tagName));
+                          }
+                          var txt = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\s+/g, ' ').trim().slice(0, 140);
+                          return location.href + ' | title=' + document.title + ' | inps=' + inps.join(',') + ' | ids=' + ids.join(',') + ' | text=' + txt;
+                        } catch(e) { return location.href; }
+                    })();""",
+                ) { rawSnap ->
+                    mainHandler.removeCallbacks(fallbackReply)
+                    val cleaned = rawSnap
+                        ?.trim()
+                        ?.removeSurrounding("\"")
+                        ?.replace("\\\"", "\"")
+                        ?.replace("\\n", " ")
+                        ?.takeIf { it.isNotEmpty() && it != "null" }
+                        ?: (webView.url ?: baseUrl)
+                    cleanupAndReply(
+                        mapOf(
+                            "status" to "timeout",
+                            "message" to "WebView login timed out (${timeoutMs}ms)",
+                            "debug" to cleaned,
+                        ),
+                    )
+                }
+            } catch (_: Throwable) {
+                mainHandler.removeCallbacks(fallbackReply)
+                cleanupAndReply(
+                    mapOf(
+                        "status" to "timeout",
+                        "message" to "WebView login timed out (${timeoutMs}ms)",
+                        "debug" to (webView.url ?: baseUrl),
+                    ),
+                )
+            }
         }
         mainHandler.postDelayed(timeoutRunnable!!, timeoutMs.toLong())
 

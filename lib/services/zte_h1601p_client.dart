@@ -1153,12 +1153,16 @@ class ZteH1601pClient implements RouterClient {
     _lastSsids = ssidData.raw;
     final wifiNetworks = ssidData.configs;
 
-    // 5. Blocked devices & per-band MAC locks (Parental Controls + WLAN MAC Filter)
+    // 5. Blocked devices, Parental Controls, URL Filter & per-band MAC locks
     final parentXml =
         await _safeGet('parentCtrl', 'firewall_parentctrl_lua.lua');
+    final urlFilterXml =
+        await _safeGet('urlFilter', 'firewall_urlfilter_m.lua');
     final macRuleXml =
         await _safeGet('wlanAdvanced', 'wlan_macfilterrule_lua.lua');
     final accessState = _parseAccessState(parentXml ?? '', macRuleXml ?? '');
+    final parentalControls =
+        _parseParentalControls(parentXml ?? '', urlFilterXml ?? '');
 
     // 6. Connected Devices (Wired LAN + Wireless 2.4G / 5G)
     final lanXml =
@@ -1213,6 +1217,7 @@ class ZteH1601pClient implements RouterClient {
       wifiNetworks: wifiNetworks,
       dns: dns,
       qos: qos,
+      parentalControls: parentalControls,
       has5Ghz: has5g,
       radio24Enabled: radio24Enabled,
       radio5Enabled: radio5Enabled,
@@ -1528,11 +1533,13 @@ class ZteH1601pClient implements RouterClient {
     final blocked = <String>{};
     final bandPrefs = <String, DeviceBandPreference>{};
 
-    // Parental Controls block a MAC across all interfaces
+    // Parental Controls block a MAC across all interfaces (only when NotAllowed)
     for (final m in parseXmlObject(parentXml, 'OBJ_PARENT_CONTROL_ID')) {
       final mac = normalizeMac(m['ChildId'] ?? '');
       if (mac.isEmpty) continue;
-      if ((m['Enable'] ?? '1') == '1') blocked.add(mac);
+      final mode = (m['FilterMode'] ?? '').trim().toLowerCase();
+      final isFullInternetBlock = mode.isEmpty || mode == 'notallowed';
+      if ((m['Enable'] ?? '1') == '1' && isFullInternetBlock) blocked.add(mac);
     }
 
     // Per-SSID WLAN MAC Filter rules: track 2.4G vs 5G bans separately
@@ -2628,6 +2635,151 @@ class ZteH1601pClient implements RouterClient {
         }
       }
     }
+  }
+
+  // ─────────────────────────── Parental Controls & URL Filter ───────────────────────────
+
+  ParentalControlsState _parseParentalControls(
+    String parentXml,
+    String urlFilterXml,
+  ) {
+    final parentInsts = parseXmlObject(parentXml, 'OBJ_PARENT_CONTROL_ID');
+    final urlInsts = parseXmlObject(urlFilterXml, 'OBJ_FWURL_ID');
+
+    final rules = <ParentalRule>[];
+    for (final m in parentInsts) {
+      final id = (m['_InstID'] ?? '').trim();
+      final mac = normalizeMac(m['ChildId'] ?? '');
+      if (mac.isEmpty) continue;
+      final modeStr = (m['FilterMode'] ?? '').trim().toLowerCase();
+      final ParentalFilterMode mode;
+      if (modeStr == 'blacklist') {
+        mode = ParentalFilterMode.blacklistUrls;
+      } else if (modeStr == 'whitelist') {
+        mode = ParentalFilterMode.whitelistUrls;
+      } else {
+        mode = ParentalFilterMode.blockInternet;
+      }
+      final urls = <String>[];
+      for (var i = 0; i < 10; i++) {
+        final u = (m['URL$i'] ?? '').trim();
+        if (u.isNotEmpty) urls.add(u);
+      }
+      rules.add(ParentalRule(
+        id: id,
+        name: (m['Name'] ?? '').trim().isEmpty ? 'Rule' : m['Name']!.trim(),
+        mac: mac,
+        enabled: (m['Enable'] ?? '1') == '1',
+        mode: mode,
+        weekMask: _asInt(m['Week'], fallback: 127).clamp(0, 127),
+        startHour: _asInt(m['StartHour'], fallback: 0).clamp(0, 23),
+        startMin: _asInt(m['StartMin'], fallback: 0).clamp(0, 59),
+        endHour: _asInt(m['EndHour'], fallback: 23).clamp(0, 23),
+        endMin: _asInt(m['EndMin'], fallback: 59).clamp(0, 59),
+        urls: urls,
+      ));
+    }
+
+    final globalUrls = <GlobalUrlFilterRule>[];
+    for (final m in urlInsts) {
+      final id = (m['_InstID'] ?? '').trim();
+      final url = (m['Url'] ?? m['URL'] ?? '').trim();
+      if (url.isEmpty) continue;
+      globalUrls.add(GlobalUrlFilterRule(
+        id: id,
+        name: (m['Name'] ?? '').trim().isEmpty ? url : m['Name']!.trim(),
+        url: url,
+      ));
+    }
+
+    return ParentalControlsState(
+      rules: rules,
+      globalBlockedUrls: globalUrls,
+      supported: true,
+    );
+  }
+
+  @override
+  Future<void> saveParentalRule(ParentalRule rule) async {
+    final normMac = normalizeMac(rule.mac);
+    final safeName = rule.name.trim().isEmpty
+        ? 'Kids_${normMac.replaceAll(':', '').substring(6)}'
+        : rule.name.trim();
+    final filterModeWire = switch (rule.mode) {
+      ParentalFilterMode.blockInternet => 'NotAllowed',
+      ParentalFilterMode.blacklistUrls => 'BlackList',
+      ParentalFilterMode.whitelistUrls => 'WhiteList',
+    };
+    final cleanUrls = rule.urls
+        .map((u) => u.trim().replaceAll(RegExp(r'^https?://'), '').split('/').first)
+        .where((u) => u.isNotEmpty)
+        .take(10)
+        .toList();
+
+    final fields = <MapEntry<String, String>>[
+      const MapEntry('IF_ACTION', 'Apply'),
+      MapEntry('_InstID', rule.id.isEmpty ? '-1' : rule.id),
+      MapEntry('Enable', rule.enabled ? '1' : '0'),
+      MapEntry('Name', safeName),
+      MapEntry('ChildId', normMac),
+      MapEntry('FilterMode', filterModeWire),
+      MapEntry('Week', '${rule.weekMask.clamp(1, 127)}'),
+      MapEntry('StartHour', '${rule.startHour.clamp(0, 23)}'),
+      MapEntry('StartMin', '${rule.startMin.clamp(0, 59)}'),
+      MapEntry('EndHour', '${rule.endHour.clamp(0, 23)}'),
+      MapEntry('EndMin', '${rule.endMin.clamp(0, 59)}'),
+      MapEntry('URLCnt', '${cleanUrls.length}'),
+    ];
+    for (var i = 0; i < 10; i++) {
+      fields.add(MapEntry('URL$i', i < cleanUrls.length ? cleanUrls[i] : ''));
+    }
+
+    await _postMenuData('parentCtrl', 'firewall_parentctrl_lua.lua', fields);
+  }
+
+  @override
+  Future<void> deleteParentalRule(String ruleId) async {
+    if (ruleId.trim().isEmpty) return;
+    await _postMenuData('parentCtrl', 'firewall_parentctrl_lua.lua', [
+      const MapEntry('IF_ACTION', 'Delete'),
+      MapEntry('_InstID', ruleId.trim()),
+    ]);
+  }
+
+  @override
+  Future<void> addGlobalBlockedUrl({
+    required String name,
+    required String url,
+  }) async {
+    final cleanUrl = url
+        .trim()
+        .replaceAll(RegExp(r'^https?://'), '')
+        .split('/')
+        .first
+        .trim();
+    if (cleanUrl.isEmpty) {
+      throw const RouterException(
+        code: RouterErrorCode.invalidInput,
+        messageEn: 'Enter a valid domain name (e.g. tiktok.com).',
+        messageAr: 'أدخل اسم موقع صحيح (مثل tiktok.com).',
+      );
+    }
+    final cleanName = name.trim().isEmpty ? cleanUrl : name.trim();
+    await _postMenuData('urlFilter', 'firewall_urlfilter_m.lua', [
+      const MapEntry('IF_ACTION', 'Apply'),
+      const MapEntry('_InstID', '-1'),
+      MapEntry('Name', cleanName),
+      MapEntry('Url', cleanUrl),
+    ]);
+  }
+
+  @override
+  Future<void> deleteGlobalBlockedUrl(String ruleId) async {
+    if (ruleId.trim().isEmpty) return;
+    await _postMenuData('urlFilter', 'firewall_urlfilter_m.lua', [
+      const MapEntry('IF_ACTION', 'Delete'),
+      MapEntry('_InstID', ruleId.trim()),
+    ]);
   }
 
   // ─────────────────────────── Helpers ───────────────────────────

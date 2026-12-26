@@ -216,6 +216,25 @@ class AutoRouterClient implements RouterClient {
       );
 
   @override
+  Future<void> saveParentalRule(ParentalRule rule) =>
+      _active.saveParentalRule(rule);
+
+  @override
+  Future<void> deleteParentalRule(String ruleId) =>
+      _active.deleteParentalRule(ruleId);
+
+  @override
+  Future<void> addGlobalBlockedUrl({
+    required String name,
+    required String url,
+  }) =>
+      _active.addGlobalBlockedUrl(name: name, url: url);
+
+  @override
+  Future<void> deleteGlobalBlockedUrl(String ruleId) =>
+      _active.deleteGlobalBlockedUrl(ruleId);
+
+  @override
   Future<void> reconnectPppoe() => _active.reconnectPppoe();
 
   @override

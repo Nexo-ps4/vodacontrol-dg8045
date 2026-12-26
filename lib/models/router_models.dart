@@ -775,6 +775,124 @@ class QosConfig {
   }
 }
 
+enum ParentalFilterMode {
+  blockInternet, // Blocks all internet during schedule (ZTE: NotAllowed)
+  blacklistUrls, // Blocks specific URLs during schedule (ZTE: BlackList)
+  whitelistUrls, // Allows ONLY specific URLs (ZTE: WhiteList)
+}
+
+class ParentalRule {
+  final String id;
+  final String name;
+  final String mac;
+  final bool enabled;
+  final ParentalFilterMode mode;
+  final int weekMask; // 7-bit mask: bit 6=Sun, 5=Mon, 4=Tue, 3=Wed, 2=Thu, 1=Fri, 0=Sat (127=all)
+  final int startHour;
+  final int startMin;
+  final int endHour;
+  final int endMin;
+  final List<String> urls; // Up to 10 domains (URL0..URL9)
+
+  const ParentalRule({
+    this.id = '',
+    required this.name,
+    required this.mac,
+    this.enabled = true,
+    this.mode = ParentalFilterMode.blockInternet,
+    this.weekMask = 127,
+    this.startHour = 22,
+    this.startMin = 0,
+    this.endHour = 7,
+    this.endMin = 0,
+    this.urls = const [],
+  });
+
+  bool isDayEnabled(int dayIndex0SunTo6Sat) {
+    final bit = 6 - dayIndex0SunTo6Sat.clamp(0, 6);
+    return (weekMask & (1 << bit)) != 0;
+  }
+
+  static int toggleDayBit(int currentMask, int dayIndex0SunTo6Sat) {
+    final bit = 6 - dayIndex0SunTo6Sat.clamp(0, 6);
+    return currentMask ^ (1 << bit);
+  }
+
+  String get timeWindowLabel {
+    String pad(int n) => n.toString().padLeft(2, '0');
+    return '${pad(startHour)}:${pad(startMin)} - ${pad(endHour)}:${pad(endMin)}';
+  }
+
+  bool get isAllDay =>
+      startHour == 0 && startMin == 0 && endHour == 23 && endMin == 59;
+
+  ParentalRule copyWith({
+    String? id,
+    String? name,
+    String? mac,
+    bool? enabled,
+    ParentalFilterMode? mode,
+    int? weekMask,
+    int? startHour,
+    int? startMin,
+    int? endHour,
+    int? endMin,
+    List<String>? urls,
+  }) {
+    return ParentalRule(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      mac: mac ?? this.mac,
+      enabled: enabled ?? this.enabled,
+      mode: mode ?? this.mode,
+      weekMask: weekMask ?? this.weekMask,
+      startHour: startHour ?? this.startHour,
+      startMin: startMin ?? this.startMin,
+      endHour: endHour ?? this.endHour,
+      endMin: endMin ?? this.endMin,
+      urls: urls ?? this.urls,
+    );
+  }
+}
+
+class GlobalUrlFilterRule {
+  final String id;
+  final String name;
+  final String url;
+
+  const GlobalUrlFilterRule({
+    required this.id,
+    required this.name,
+    required this.url,
+  });
+}
+
+class ParentalControlsState {
+  final List<ParentalRule> rules;
+  final List<GlobalUrlFilterRule> globalBlockedUrls;
+  final bool supported;
+
+  const ParentalControlsState({
+    this.rules = const [],
+    this.globalBlockedUrls = const [],
+    this.supported = true,
+  });
+
+  int get activeRulesCount => rules.where((r) => r.enabled).length;
+
+  ParentalControlsState copyWith({
+    List<ParentalRule>? rules,
+    List<GlobalUrlFilterRule>? globalBlockedUrls,
+    bool? supported,
+  }) {
+    return ParentalControlsState(
+      rules: rules ?? this.rules,
+      globalBlockedUrls: globalBlockedUrls ?? this.globalBlockedUrls,
+      supported: supported ?? this.supported,
+    );
+  }
+}
+
 class RouterSnapshot {
   final RouterInfo info;
   final DslStats dsl;
@@ -783,6 +901,7 @@ class RouterSnapshot {
   final List<WifiSsidConfig> wifiNetworks;
   final DnsConfig dns;
   final QosConfig qos;
+  final ParentalControlsState parentalControls;
   final bool has5Ghz;
   final bool radio24Enabled;
   final bool radio5Enabled;
@@ -796,6 +915,7 @@ class RouterSnapshot {
     required this.wifiNetworks,
     required this.dns,
     this.qos = const QosConfig(),
+    this.parentalControls = const ParentalControlsState(),
     this.has5Ghz = false,
     this.radio24Enabled = true,
     this.radio5Enabled = false,
@@ -818,6 +938,7 @@ class RouterSnapshot {
   RouterSnapshot copyWith({
     List<ConnectedDevice>? devices,
     QosConfig? qos,
+    ParentalControlsState? parentalControls,
   }) {
     return RouterSnapshot(
       info: info,
@@ -827,6 +948,7 @@ class RouterSnapshot {
       wifiNetworks: wifiNetworks,
       dns: dns,
       qos: qos ?? this.qos,
+      parentalControls: parentalControls ?? this.parentalControls,
       has5Ghz: has5Ghz,
       radio24Enabled: radio24Enabled,
       radio5Enabled: radio5Enabled,

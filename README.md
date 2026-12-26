@@ -6,7 +6,7 @@ Modern Vivid Bilingual (**Arabic / English**) Android controller app for Vodafon
 
 ---
 
-## التحميل المباشر للأندرويد / Direct APK Download (v2.3.1)
+## التحميل المباشر للأندرويد / Direct APK Download (v2.4.0)
 - **أغلب الهواتف الحديثة (`arm64-v8a` — موصى به):** [VodaControl-DG8045-arm64.apk (19.6 MB)](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/VodaControl-DG8045-arm64.apk)
 - **الهواتف الأقدم (`armeabi-v7a`):** [VodaControl-DG8045-arm32.apk (17.5 MB)](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/VodaControl-DG8045-arm32.apk)
 - **سجل التحديثات الكامل (عربي + إنجليزي):** [CHANGELOG.md](./CHANGELOG.md) · [All Releases](https://github.com/Nexo-ps4/vodacontrol-dg8045/releases)
@@ -19,6 +19,7 @@ Modern Vivid Bilingual (**Arabic / English**) Android controller app for Vodafon
 ---
 
 ## المميزات الرئيسية / Key Features
+- **الرقابة الأبوية الكاملة (Parental Controls):** درع حماية العائلة التلقائي (حجب الإباحية والإعلانات بضغطة واحدة)، جداول وقت النوم والمذاكرة بأيام الأسبوع لكل جهاز، حظر مواقع محددة لكل جهاز (`URL0..URL9`) أو للشبكة بالكامل، ووضع القائمة السوداء والبيضاء.
 - **لوحة التحكم وجودة الخط (Dashboard & VDSL Health):** سرعة التحميل والرفع الحالية مقابل أقصى سرعة للخط، وتقييم تلقائي لجودة الخط (`SNR Margin` & `Attenuation`) مع تشخيص فوري للاتصال.
 - **إدارة الأجهزة، استهلاك البيانات، والإنذار (Devices, Usage & Intruder Alarm):**
   - بطاقة **الأكثر استهلاكاً للإنترنت** مع مراقبة حية كل 6 ثوانٍ (`↓ / ↑` + `KB/s` / `Mbps`).

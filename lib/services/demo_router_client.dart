@@ -186,6 +186,44 @@ class DemoRouterClient implements RouterClient {
     supported: true,
   );
 
+  ParentalControlsState _parental = const ParentalControlsState(
+    rules: [
+      ParentalRule(
+        id: 'IGD.PCTRL1',
+        name: 'Kids Bedtime',
+        mac: 'F0:18:98:77:21:CD',
+        enabled: true,
+        mode: ParentalFilterMode.blockInternet,
+        weekMask: 124, // Sun..Thu
+        startHour: 22,
+        startMin: 0,
+        endHour: 7,
+        endMin: 0,
+      ),
+      ParentalRule(
+        id: 'IGD.PCTRL2',
+        name: 'No Social / Study Focus',
+        mac: '74:DA:38:11:BC:90',
+        enabled: true,
+        mode: ParentalFilterMode.blacklistUrls,
+        weekMask: 127,
+        startHour: 16,
+        startMin: 0,
+        endHour: 20,
+        endMin: 0,
+        urls: ['tiktok.com', 'roblox.com'],
+      ),
+    ],
+    globalBlockedUrls: [
+      GlobalUrlFilterRule(
+        id: 'IGD.URL1',
+        name: 'TikTok Block',
+        url: 'tiktok.com',
+      ),
+    ],
+    supported: true,
+  );
+
   @override
   bool get isDemo => true;
 
@@ -222,7 +260,7 @@ class DemoRouterClient implements RouterClient {
   @override
   Future<RouterSnapshot> fetchAll() async {
     await Future<void>.delayed(const Duration(milliseconds: 220));
-    _record('GET', '/api/ntwk/dslinfo + HostInfo + WlanBasic + QoS', 'Refreshed demo snapshot');
+    _record('GET', '/api/ntwk/dslinfo + HostInfo + WlanBasic + QoS + Parental', 'Refreshed demo snapshot');
     return RouterSnapshot(
       info: _info,
       dsl: _dsl,
@@ -231,6 +269,7 @@ class DemoRouterClient implements RouterClient {
       wifiNetworks: List.unmodifiable(_wifi),
       dns: _dns,
       qos: _qos,
+      parentalControls: _parental,
       has5Ghz: true,
       radio24Enabled: _radio24,
       radio5Enabled: _radio5,
@@ -559,6 +598,67 @@ class DemoRouterClient implements RouterClient {
     );
     _record('POST', 'qos_speed_lua.lua + qos_type_lua.lua',
         '$norm -> DL=${dl ?? "∞"}M UL=${ul ?? "∞"}M prio=${priority.name}');
+  }
+
+  @override
+  Future<void> saveParentalRule(ParentalRule rule) async {
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    final list = List<ParentalRule>.from(_parental.rules);
+    final id = rule.id.isEmpty
+        ? 'IGD.PCTRL${DateTime.now().millisecondsSinceEpoch}'
+        : rule.id;
+    final updated = rule.copyWith(id: id, mac: rule.mac.toUpperCase());
+    final idx = list.indexWhere((r) => r.id == id);
+    if (idx >= 0) {
+      list[idx] = updated;
+    } else {
+      list.add(updated);
+    }
+    _parental = _parental.copyWith(rules: list);
+    _record('POST', 'firewall_parentctrl_lua.lua',
+        'Saved parental rule ${updated.name} (${updated.mac})');
+  }
+
+  @override
+  Future<void> deleteParentalRule(String ruleId) async {
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    final list = List<ParentalRule>.from(_parental.rules)
+      ..removeWhere((r) => r.id == ruleId);
+    _parental = _parental.copyWith(rules: list);
+    _record('POST', 'firewall_parentctrl_lua.lua', 'Deleted rule $ruleId');
+  }
+
+  @override
+  Future<void> addGlobalBlockedUrl({
+    required String name,
+    required String url,
+  }) async {
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    final cleanUrl = url
+        .trim()
+        .replaceAll(RegExp(r'^https?://'), '')
+        .split('/')
+        .first
+        .trim();
+    final list = List<GlobalUrlFilterRule>.from(_parental.globalBlockedUrls);
+    if (!list.any((u) => u.url.toLowerCase() == cleanUrl.toLowerCase())) {
+      list.add(GlobalUrlFilterRule(
+        id: 'IGD.URL${DateTime.now().millisecondsSinceEpoch}',
+        name: name.trim().isEmpty ? cleanUrl : name.trim(),
+        url: cleanUrl,
+      ));
+    }
+    _parental = _parental.copyWith(globalBlockedUrls: list);
+    _record('POST', 'firewall_urlfilter_m.lua', 'Blocked URL $cleanUrl');
+  }
+
+  @override
+  Future<void> deleteGlobalBlockedUrl(String ruleId) async {
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    final list = List<GlobalUrlFilterRule>.from(_parental.globalBlockedUrls)
+      ..removeWhere((u) => u.id == ruleId);
+    _parental = _parental.copyWith(globalBlockedUrls: list);
+    _record('POST', 'firewall_urlfilter_m.lua', 'Unblocked URL $ruleId');
   }
 
   @override

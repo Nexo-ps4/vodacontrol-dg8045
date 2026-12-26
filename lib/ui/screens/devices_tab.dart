@@ -6,6 +6,7 @@ import '../../core/theme.dart';
 import '../../models/router_models.dart';
 import '../widgets/device_qos_sheet.dart';
 import '../widgets/vivid_widgets.dart';
+import 'parental_controls_screen.dart';
 
 enum _DeviceFilter { all, online, blocked, wifi, lan }
 
@@ -380,6 +381,59 @@ class _DevicesTabState extends State<DevicesTab> {
             ],
           ),
           const SizedBox(height: 14),
+
+          // Parental Controls Quick Launcher Card
+          Card(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(
+                color: VividPalette.violet.withValues(alpha: 0.45),
+              ),
+            ),
+            child: ListTile(
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              leading: Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  gradient: VividPalette.violetGradient,
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: const Icon(Icons.family_restroom_rounded,
+                    color: Colors.white, size: 22),
+              ),
+              title: Text(
+                s.parentalTitle,
+                style:
+                    const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
+              ),
+              subtitle: Text(
+                s.parentalSubtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11.5),
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  VividBadge(
+                    label: '${snap.parentalControls.activeRulesCount}',
+                    color: VividPalette.crimson,
+                  ),
+                  const SizedBox(width: 4),
+                  const Icon(Icons.chevron_right_rounded),
+                ],
+              ),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      ParentalControlsScreen(controller: widget.controller),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
 
           // Top Data Consumers & Live Speed Monitor Card
           _TopConsumersCard(

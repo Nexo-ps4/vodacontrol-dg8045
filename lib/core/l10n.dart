@@ -256,6 +256,52 @@ class AppStrings {
   String get copyDiagnosticsBtn => t('نسخ سجل التشخيص', 'Copy Diagnostics');
   String get diagnosticsCopiedMsg => t('تم نسخ سجل تشخيص الاتصال', 'Diagnostics log copied');
 
+  // Parental Controls
+  String get parentalTitle => t('الرقابة الأبوية', 'Parental Controls');
+  String get parentalSubtitle => t(
+      'جداول النوم والمذاكرة، حظر المواقع، ودرع حماية العائلة',
+      'Bedtime schedules, website blocker & family shield');
+  String get familyShieldTitle => t('درع حماية العائلة التلقائي', 'Family Safe Shield (Auto Adult Block)');
+  String get familyShieldSub => t(
+      'حجب المواقع الإباحية والضارة والإعلانات تلقائياً على كل أجهزة البيت',
+      'Automatically blocks adult sites, malware & ads on all home devices');
+  String get familyShieldActive => t('مفعّل', 'ACTIVE');
+  String get familyShieldOff => t('غير مفعّل', 'OFF');
+  String get parentalRulesTitle => t('قواعد الأجهزة وجداول الوقت', 'Device Rules & Bedtime Schedules');
+  String get addParentalRuleBtn => t('إضافة قاعدة جديدة', 'Add Parental Rule');
+  String get editParentalRuleTitle => t('إعداد قاعدة الرقابة الأبوية', 'Configure Parental Rule');
+  String get ruleNameLabel => t('اسم القاعدة (مثلاً: وقت نوم الأطفال)', 'Rule Name (e.g. Kids Bedtime)');
+  String get selectDeviceLabel => t('اختر الجهاز', 'Select Device');
+  String get filterModeLabel => t('نوع القاعدة', 'Rule Mode');
+  String get modeBlockInternet => t('إيقاف الإنترنت', 'Pause Internet');
+  String get modeBlacklistUrls => t('حظر مواقع محددة', 'Block Websites');
+  String get modeWhitelistUrls => t('السماح بمواقع فقط', 'Allow Only Sites');
+  String get daysOfWeekLabel => t('أيام الأسبوع', 'Days of Week');
+  String get presetSchoolDays => t('أيام الدراسة (أحد–خميس)', 'School Days (Sun–Thu)');
+  String get presetEveryDay => t('كل الأيام', 'Every Day');
+  String get presetBedtime => t('وقت النوم (22:00–07:00)', 'Bedtime (22:00–07:00)');
+  String get presetStudy => t('وقت المذاكرة (16:00–20:00)', 'Study (16:00–20:00)');
+  String get presetAllDay => t('طوال اليوم (24/7)', 'All Day (24/7)');
+  String get globalUrlBlockerTitle => t('حظر مواقع على الشبكة بالكامل', 'Global Website Blocker');
+  String get globalUrlBlockerSub => t(
+      'امنع مواقع أو منصات محددة من الفتح على جميع أجهزة البيت',
+      'Block specific websites or platforms across all home devices');
+  String get addSiteHint => t('مثال: tiktok.com أو roblox.com', 'e.g. tiktok.com or roblox.com');
+  String get blockSiteBtn => t('حظر الموقع', 'Block Site');
+  String get noParentalRules => t(
+      'لا توجد قواعد رقابة أبوية بعد. اضغط «إضافة قاعدة جديدة» للبدء.',
+      'No parental rules yet. Tap "Add Parental Rule" to create one.');
+  String get parentalSavedMsg => t('تم حفظ قاعدة الرقابة الأبوية بنجاح', 'Parental rule saved successfully');
+  String get parentalDeletedMsg => t('تم حذف القاعدة بنجاح', 'Rule deleted successfully');
+  String get urlBlockedMsg => t('تم حظر الموقع بنجاح', 'Website blocked successfully');
+  String get urlUnblockedMsg => t('تم إلغاء حظر الموقع', 'Website unblocked');
+  String get privateDnsTip => t(
+      'ملاحظة: جداول الوقت ودرع حماية العائلة تعمل على جميع الأجهزة. لأفضل نتيجة مع حظر المواقع، يُنصح بإيقاف Private DNS على هاتف الطفل.',
+      'Tip: Time schedules & Family Shield work on all devices. For best URL blocking results, disable Private DNS on the child\'s phone.');
+  List<String> get shortWeekDays => isAr
+      ? const ['أحد', 'اثن', 'ثلا', 'أرب', 'خمي', 'جمع', 'سبت']
+      : const ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
   // Tools
   String get appearanceLang => t('اللغة والمظهر', 'Language & Appearance');
   String get languageLabel => t('اللغة', 'Language');

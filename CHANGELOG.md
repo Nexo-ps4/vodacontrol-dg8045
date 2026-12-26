@@ -8,6 +8,26 @@ All notable changes and official releases for **VodaControl** (Vodafone Egypt **
 
 ---
 
+## [v2.4.0] — 2026-12-26
+
+### العربية
+- **قسم الرقابة الأبوية الكامل (Parental Controls):**
+  - **درع حماية العائلة التلقائي (Family Safe Shield):** تفعيل فوري بضغطة واحدة لـ `AdGuard Family + AdBlock` أو `Cloudflare Family` أو `OpenDNS FamilyShield` لحجب المواقع الإباحية والضارة والإعلانات على كل أجهزة البيت.
+  - **قواعد وجداول الوقت لكل جهاز/طفل:** تحديد أيام الأسبوع بدقة (مع اختصار أيام الدراسة الأحد–الخميس أو كل الأيام)، وجدول ساعات النوم والمذاكرة (قوالب جاهزة: *وقت النوم 22:00–07:00*، *وقت المذاكرة 16:00–20:00*، *طوال اليوم 24/7*، أو وقت مخصص)، ومفتاح تشغيل/إيقاف فوري لكل قاعدة.
+  - **حظر أو السماح بمواقع محددة لكل جهاز (`URL0..URL9`):** دعم وضع **إيقاف الإنترنت** أو **القائمة السوداء (حظر مواقع)** أو **القائمة البيضاء (السماح بمواقع الدراسة فقط)** بحد أقصى 10 مواقع لكل قاعدة، مع أزرار سريعة لـ TikTok / YouTube / Facebook / Instagram / Snapchat / Roblox.
+  - **حظر المواقع على الشبكة بالكامل (Global Website Blocker):** حظر وإلغاء حظر أي موقع على مستوى الراوتر بالكامل (`OBJ_FWURL_ID` على ZTE ZXHN H1601P).
+  - إضافة اختصارات مباشرة للرقابة الأبوية وجودة الخدمة QoS في **لوحة التحكم الرئيسية** وتبويب **الأجهزة**.
+
+### English
+- **Complete Parental Controls Suite:**
+  - **Family Safe Shield (1-Tap Auto Adult & Ad Blocker):** Instant chips for `AdGuard Family + AdBlock`, `Cloudflare Family`, and `OpenDNS FamilyShield` across all home devices.
+  - **Per-Device Parental Rules & Bedtime/Study Schedules:** Exact Day-of-Week bitmask selector (Sun–Sat + *School Days Sun–Thu* / *Every Day*), quick schedule presets (*Bedtime 22:00–07:00*, *Study 16:00–20:00*, *All Day 24/7*), custom start/end time pickers, and instant enable/pause switches.
+  - **Per-Device Website Filtering (`URL0..URL9`):** Supports **Pause Internet (`NotAllowed`)**, **Block Websites (`BlackList`)**, and **Allow Only Sites (`WhiteList`)** with up to 10 domains per rule plus 1-tap chips for TikTok, YouTube, Facebook, Instagram, Snapchat, and Roblox.
+  - **Global Network Website Blocker (`OBJ_FWURL_ID`):** Add/remove network-wide blocked domains on ZTE ZXHN H1601P.
+  - Added direct **Parental Controls** and **QoS & Modes** quick launchers on both the **Dashboard** and **Devices** tab.
+
+---
+
 ## [v2.3.1] — 2026-12-26
 
 ### العربية

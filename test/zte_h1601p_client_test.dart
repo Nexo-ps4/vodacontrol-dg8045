@@ -66,7 +66,8 @@ void main() {
     var ssid24 = 'Vodafone_VDSL';
     var dns1 = '192.168.1.1';
     var dns2 = '0.0.0.0';
-    var blockedMacs = <String>[];
+    var parentalRules = <Map<String, String>>[];
+    var globalUrlRules = <Map<String, String>>[];
     var aclPolicies = <String, String>{};
     var macRules = <Map<String, String>>[];
     var qosEnabled = '0';
@@ -87,7 +88,8 @@ void main() {
       ssid24 = 'Vodafone_VDSL';
       dns1 = '192.168.1.1';
       dns2 = '0.0.0.0';
-      blockedMacs = [];
+      parentalRules = [];
+      globalUrlRules = [];
       aclPolicies = {
         'DEV.WIFI.AP1': 'Disabled',
         'DEV.WIFI.AP5': 'Disabled',
@@ -350,27 +352,67 @@ void main() {
             case 'firewall_parentctrl_lua.lua':
               if (req.method == 'POST') {
                 if (form['IF_ACTION'] == 'Apply') {
-                  final mac = form['ChildId'] ?? '';
-                  if (mac.isNotEmpty && !blockedMacs.contains(mac)) {
-                    blockedMacs.add(mac);
-                  }
+                  final id = (form['_InstID'] ?? '-1') == '-1'
+                      ? 'IGD.PCTRL${DateTime.now().microsecondsSinceEpoch}'
+                      : form['_InstID']!;
+                  parentalRules.removeWhere((r) => r['_InstID'] == id);
+                  parentalRules.add({
+                    '_InstID': id,
+                    'Enable': form['Enable'] ?? '1',
+                    'Name': form['Name'] ?? 'Rule',
+                    'ChildId': form['ChildId'] ?? '',
+                    'FilterMode': form['FilterMode'] ?? 'NotAllowed',
+                    'Week': form['Week'] ?? '127',
+                    'StartHour': form['StartHour'] ?? '0',
+                    'StartMin': form['StartMin'] ?? '0',
+                    'EndHour': form['EndHour'] ?? '23',
+                    'EndMin': form['EndMin'] ?? '59',
+                    for (var i = 0; i < 10; i++)
+                      if ((form['URL$i'] ?? '').isNotEmpty) 'URL$i': form['URL$i']!,
+                  });
                 } else if (form['IF_ACTION'] == 'Delete') {
-                  blockedMacs.clear();
+                  parentalRules
+                      .removeWhere((r) => r['_InstID'] == form['_InstID']);
                 }
                 sendText(
                     '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
                 return;
               }
-              final insts = blockedMacs
-                  .asMap()
-                  .entries
-                  .map((e) =>
-                      '<Instance><ParaName>_InstID</ParaName><ParaValue>IGD.PCTRL${e.key + 1}</ParaValue>'
-                      '<ParaName>Enable</ParaName><ParaValue>1</ParaValue>'
-                      '<ParaName>ChildId</ParaName><ParaValue>${e.value}</ParaValue></Instance>')
+              final insts = parentalRules
+                  .map((r) => '<Instance>'
+                      '${r.entries.map((e) => '<ParaName>${e.key}</ParaName><ParaValue>${e.value}</ParaValue>').join()}'
+                      '</Instance>')
                   .join();
               sendText(
                   '<ajax_response_xml_root><OBJ_PARENT_CONTROL_ID>$insts</OBJ_PARENT_CONTROL_ID></ajax_response_xml_root>');
+              return;
+
+            case 'firewall_urlfilter_m.lua':
+              if (req.method == 'POST') {
+                if (form['IF_ACTION'] == 'Apply') {
+                  final id = 'IGD.URL${DateTime.now().microsecondsSinceEpoch}';
+                  globalUrlRules.add({
+                    '_InstID': id,
+                    'Name': form['Name'] ?? '',
+                    'Url': form['Url'] ?? '',
+                  });
+                } else if (form['IF_ACTION'] == 'Delete') {
+                  globalUrlRules
+                      .removeWhere((u) => u['_InstID'] == form['_InstID']);
+                }
+                sendText(
+                    '<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+                return;
+              }
+              final urlXml = globalUrlRules
+                  .map((u) => '<Instance>'
+                      '<ParaName>_InstID</ParaName><ParaValue>${u['_InstID']}</ParaValue>'
+                      '<ParaName>Name</ParaName><ParaValue>${u['Name']}</ParaValue>'
+                      '<ParaName>Url</ParaName><ParaValue>${u['Url']}</ParaValue>'
+                      '</Instance>')
+                  .join();
+              sendText(
+                  '<ajax_response_xml_root><OBJ_FWURL_ID>$urlXml</OBJ_FWURL_ID></ajax_response_xml_root>');
               return;
 
             case 'wlan_macfilteraclpolicy_lua.lua':
@@ -730,6 +772,44 @@ void main() {
         snapFair.qos.ruleForMac('AA:BB:CC:11:22:33')?.downloadLimitMbps,
         closeTo(10.0, 0.1),
       );
+
+      // 3d. Parental Controls (Per-device URL Blacklist + Bedtime + Global URL Filter)
+      await client.saveParentalRule(const ParentalRule(
+        name: 'Kids Study',
+        mac: '11:22:33:44:55:66',
+        mode: ParentalFilterMode.blacklistUrls,
+        weekMask: 124,
+        startHour: 16,
+        startMin: 0,
+        endHour: 20,
+        endMin: 0,
+        urls: ['tiktok.com', 'roblox.com'],
+      ));
+      await client.addGlobalBlockedUrl(name: 'TikTok', url: 'https://tiktok.com/feed');
+      final snapParental = await client.fetchAll();
+      expect(snapParental.parentalControls.rules.length, 1);
+      final pRule = snapParental.parentalControls.rules.first;
+      expect(pRule.name, 'Kids Study');
+      expect(pRule.mode, ParentalFilterMode.blacklistUrls);
+      expect(pRule.weekMask, 124);
+      expect(pRule.urls, containsAll(['tiktok.com', 'roblox.com']));
+      // URL-only blacklist rule must NOT mark the device as completely blocked from internet
+      expect(
+        snapParental.devices
+            .firstWhere((d) => d.mac == '11:22:33:44:55:66')
+            .blocked,
+        isFalse,
+      );
+      expect(snapParental.parentalControls.globalBlockedUrls.length, 1);
+      expect(snapParental.parentalControls.globalBlockedUrls.first.url, 'tiktok.com');
+
+      await client.deleteParentalRule(pRule.id);
+      await client.deleteGlobalBlockedUrl(
+        snapParental.parentalControls.globalBlockedUrls.first.id,
+      );
+      final snapParentalCleared = await client.fetchAll();
+      expect(snapParentalCleared.parentalControls.rules, isEmpty);
+      expect(snapParentalCleared.parentalControls.globalBlockedUrls, isEmpty);
 
       // 4. Update DNS
       await client.updateDns(

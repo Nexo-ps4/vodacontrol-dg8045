@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/app_controller.dart';
 import '../../core/theme.dart';
 import '../widgets/vivid_widgets.dart';
+import 'parental_controls_screen.dart';
 
 class DashboardTab extends StatelessWidget {
   final AppController controller;
@@ -416,6 +417,28 @@ class DashboardTab extends StatelessWidget {
                 icon: Icons.speed_rounded,
                 gradient: VividPalette.violetGradient,
                 onTap: () => onNavigateTab(2),
+              ),
+              _QuickActionTile(
+                title: s.parentalTitle,
+                subtitle:
+                    '${snap.parentalControls.activeRulesCount} ${s.t("قواعد نشطة", "active rules")}',
+                icon: Icons.family_restroom_rounded,
+                gradient: VividPalette.heroGradient,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        ParentalControlsScreen(controller: controller),
+                  ),
+                ),
+              ),
+              _QuickActionTile(
+                title: s.t('جودة الخدمة QoS', 'QoS & Modes'),
+                subtitle: snap.qos.enabled
+                    ? 'ON • ${snap.qos.schedulerAlgorithm}'
+                    : s.t('Gaming / Streaming', 'Gaming / Streaming'),
+                icon: Icons.tune_rounded,
+                gradient: VividPalette.violetGradient,
+                onTap: () => onNavigateTab(3),
               ),
               _QuickActionTile(
                 title: s.renewIp,

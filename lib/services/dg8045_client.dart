@@ -950,6 +950,29 @@ class Dg8045Client implements RouterClient {
       }
     } catch (_) {}
 
+    final parentalRules = <ParentalRule>[];
+    List<AccessRule> rules = const [];
+    try {
+      rules = await _fetchRules();
+    } catch (_) {}
+    for (final r in rules) {
+      if (r.macs.isEmpty) continue;
+      final fromParts = r.dailyFrom.split(':');
+      final toParts = r.dailyTo.split(':');
+      parentalRules.add(ParentalRule(
+        id: r.id,
+        name: r.name.isEmpty ? 'Schedule' : r.name,
+        mac: r.macs.first,
+        enabled: r.enabled,
+        mode: ParentalFilterMode.blockInternet,
+        weekMask: 127,
+        startHour: int.tryParse(fromParts.first) ?? 0,
+        startMin: fromParts.length > 1 ? (int.tryParse(fromParts[1]) ?? 0) : 0,
+        endHour: int.tryParse(toParts.first) ?? 23,
+        endMin: toParts.length > 1 ? (int.tryParse(toParts[1]) ?? 59) : 59,
+      ));
+    }
+
     return RouterSnapshot(
       info: info,
       dsl: dsl,
@@ -957,6 +980,10 @@ class Dg8045Client implements RouterClient {
       devices: devices,
       wifiNetworks: wifi,
       dns: dns,
+      parentalControls: ParentalControlsState(
+        rules: parentalRules,
+        supported: true,
+      ),
       has5Ghz: has5g,
       radio24Enabled: r24,
       radio5Enabled: r5,
@@ -1780,6 +1807,79 @@ class Dg8045Client implements RouterClient {
           'Per-device Download/Upload speed caps & priority require ZTE ZXHN H1601P QoS firmware.',
       messageAr:
           'تحديد سرعة Download/Upload والأولوية لكل جهاز يتطلب راوتر ZTE ZXHN H1601P.',
+    );
+  }
+
+  @override
+  Future<void> saveParentalRule(ParentalRule rule) async {
+    if (rule.mode != ParentalFilterMode.blockInternet) {
+      throw const RouterException(
+        code: RouterErrorCode.unsupported,
+        messageEn:
+            'Per-device website/URL filtering is supported on ZTE ZXHN H1601P. On Huawei DG8045, use Time Schedules + Family Safe DNS Shield.',
+        messageAr:
+            'حظر مواقع محددة لكل جهاز مدعوم على ZTE ZXHN H1601P. على Huawei DG8045 استخدم جدولة الوقت + درع حماية العائلة (DNS).',
+      );
+    }
+    final mac = normalizeMac(rule.mac);
+    String pad(int n) => n.toString().padLeft(2, '0');
+    final fromStr = '${pad(rule.startHour)}:${pad(rule.startMin)}';
+    final toStr = '${pad(rule.endHour)}:${pad(rule.endMin)}';
+
+    final data = <String, dynamic>{
+      'ID': rule.id,
+      'RuleName': rule.name.trim().isEmpty
+          ? '$_rulePrefix${mac.replaceAll(':', '')}'
+          : rule.name.trim(),
+      'Enable': rule.enabled ? 1 : 0,
+      'TimeMode': '1',
+      'DailyFrom': fromStr,
+      'DailyTo': toStr,
+      'Devices': [
+        {'MACAddress': mac}
+      ],
+    };
+    for (var i = 0; i < _days.length; i++) {
+      final day = _days[i];
+      data['${day}From'] = fromStr;
+      data['${day}To'] = toStr;
+      data['${day}enable'] = rule.isDayEnabled(i);
+    }
+    await _postJson(_macFilterPath, {
+      'action': rule.id.isNotEmpty ? 'update' : 'create',
+      'data': data,
+    });
+  }
+
+  @override
+  Future<void> deleteParentalRule(String ruleId) async {
+    if (ruleId.trim().isEmpty) return;
+    await _postJson(_macFilterPath, {
+      'action': 'delete',
+      'data': {'ID': ruleId.trim()},
+    });
+  }
+
+  @override
+  Future<void> addGlobalBlockedUrl({
+    required String name,
+    required String url,
+  }) async {
+    throw const RouterException(
+      code: RouterErrorCode.unsupported,
+      messageEn:
+          'Global URL Filter is supported on ZTE ZXHN H1601P. On Huawei DG8045, enable Family Safe Shield (AdGuard/Cloudflare Family DNS).',
+      messageAr:
+          'حظر المواقع المباشر مدعوم على ZTE ZXHN H1601P. على Huawei DG8045 فعّل درع حماية العائلة (AdGuard/Cloudflare Family).',
+    );
+  }
+
+  @override
+  Future<void> deleteGlobalBlockedUrl(String ruleId) async {
+    throw const RouterException(
+      code: RouterErrorCode.unsupported,
+      messageEn: 'Global URL Filter is supported on ZTE ZXHN H1601P.',
+      messageAr: 'حظر المواقع المباشر مدعوم على ZTE ZXHN H1601P.',
     );
   }
 }

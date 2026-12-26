@@ -43,8 +43,17 @@ void main() {
     // Navigate through all 5 bottom navigation tabs
     await tester.tap(navTab('Devices'));
     await tester.pumpAndSettle();
+    expect(find.text('Parental Controls'), findsOneWidget);
     expect(find.text('Top Data Consumers'), findsOneWidget);
     expect(find.text('Galaxy-S24-Ultra'), findsWidgets);
+
+    // Open Parental Controls screen and verify key sections
+    await tester.tap(find.text('Parental Controls'));
+    await tester.pumpAndSettle();
+    expect(find.text('Family Safe Shield (Auto Adult Block)'), findsOneWidget);
+    expect(find.text('Kids Bedtime'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     final devicesScrollable = find
         .descendant(

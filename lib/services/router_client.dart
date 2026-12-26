@@ -75,6 +75,11 @@ abstract class RouterClient {
     String? hostname,
   });
 
+  Future<void> saveParentalRule(ParentalRule rule);
+  Future<void> deleteParentalRule(String ruleId);
+  Future<void> addGlobalBlockedUrl({required String name, required String url});
+  Future<void> deleteGlobalBlockedUrl(String ruleId);
+
   Future<void> reconnectPppoe();
   Future<void> changeAdminPassword(String oldPassword, String newPassword);
   Future<void> reboot();

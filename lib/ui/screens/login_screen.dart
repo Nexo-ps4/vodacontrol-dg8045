@@ -325,6 +325,9 @@ class _LoginScreenState extends State<LoginScreen> {
                           TextField(
                             controller: _userCtrl,
                             textDirection: TextDirection.ltr,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            textCapitalization: TextCapitalization.none,
                             onChanged: (_) => setState(() {}),
                             decoration: InputDecoration(
                               labelText: s.usernameLabel,
@@ -338,6 +341,10 @@ class _LoginScreenState extends State<LoginScreen> {
                             controller: _passCtrl,
                             obscureText: _obscurePassword,
                             textDirection: TextDirection.ltr,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            textCapitalization: TextCapitalization.none,
+                            keyboardType: TextInputType.visiblePassword,
                             onSubmitted: (_) => _handleConnect(),
                             decoration: InputDecoration(
                               labelText: s.passwordLabel,

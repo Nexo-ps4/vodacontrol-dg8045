@@ -689,6 +689,21 @@ class ZteH1601pClient implements RouterClient {
       );
     }
 
+    final preErrType = (entryJson['loginErrType'] ?? '').toString().toLowerCase();
+    final preErrMsg = (entryJson['loginErrMsg'] ?? '').toString().trim();
+    if (preErrType.contains('exceed_max_session') ||
+        preErrType.contains('max_user') ||
+        preErrMsg.toLowerCase().contains('system is busy') ||
+        preErrMsg.toLowerCase().contains('reboot the device')) {
+      throw const RouterException(
+        code: RouterErrorCode.sessionBusy,
+        messageEn:
+            'ZTE router reached its max active sessions (System is busy). Close any open router browser tabs, wait 3 minutes, or reboot the router and retry.',
+        messageAr:
+            'راوتر ZTE وصل للحد الأقصى للجلسات المفتوحة (System is busy). أغلق أي متصفح مفتوح على 192.168.1.1 أو أعد تشغيل الراوتر (افصل الكهرباء 10 ثواني) ثم أعد المحاولة.',
+      );
+    }
+
     final sessTok = (entryJson['sess_token'] ?? '').toString();
     if (sessTok.isNotEmpty) _sessionToken = unescapeJsHex(sessTok);
 
@@ -744,6 +759,7 @@ class ZteH1601pClient implements RouterClient {
         );
       }
 
+      final errType = (resultJson['loginErrType'] ?? '').toString().toLowerCase();
       final errMsg = (resultJson['loginErrMsg'] ?? '').toString().trim();
       final promptMsg = (resultJson['promptMsg'] ?? '').toString().trim();
       final combinedMsg = errMsg.isNotEmpty ? errMsg : promptMsg;
@@ -753,19 +769,23 @@ class ZteH1601pClient implements RouterClient {
           resultJson['login_need_refresh'] == 1 ||
           resultJson['login_need_refresh'] == '1';
 
-      if (low.contains('already') ||
+      if (errType.contains('exceed_max_session') ||
+          errType.contains('max_user') ||
+          low.contains('system is busy') ||
+          low.contains('reboot the device') ||
+          low.contains('already') ||
           low.contains('another') ||
           low.contains('other user') ||
           low.contains('maximum') ||
           low.contains('max user') ||
           low.contains('in use') ||
           low.contains('concurrent')) {
-        throw RouterException(
+        throw const RouterException(
           code: RouterErrorCode.sessionBusy,
           messageEn:
-              'Another admin session is active on the ZTE router. Close other browser tabs and retry.',
+              'ZTE router reached its max active sessions (System is busy). Close any open router browser tabs, wait 3 minutes, or reboot the router and retry.',
           messageAr:
-              'توجد جلسة أخرى مفتوحة حالياً على راوتر ZTE. أغلق المتصفح المفتوح على الراوتر وحاول مجدداً.',
+              'راوتر ZTE وصل للحد الأقصى للجلسات المفتوحة (System is busy). أغلق أي متصفح مفتوح على 192.168.1.1 أو أعد تشغيل الراوتر (افصل الكهرباء 10 ثواني) ثم أعد المحاولة.',
         );
       }
 

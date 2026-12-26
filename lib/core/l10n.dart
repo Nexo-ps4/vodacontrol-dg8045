@@ -327,6 +327,11 @@ class AppStrings {
   String get apiLogsTitle => t('سجل الاتصال والتشخيص (API Logs)', 'Connection & API Diagnostics');
   String get clearLogs => t('مسح السجل', 'Clear');
   String get logoutBtn => t('تسجيل الخروج', 'Disconnect / Logout');
+  String get aboutTitle => t('عن التطبيق والمطور', 'About App & Developer');
+  String get aboutShort => t('حول', 'About');
+  String get aboutDeveloperSection => t('المطور والتواصل', 'Developer & Contact');
+  String get aboutFeaturesSection => t('مميزات Router Wizard', 'Router Wizard Highlights');
+  String get aboutSupportSection => t('الراوترات المدعومة والدعم', 'Supported Routers & Support');
   String get cancel => t('إلغاء', 'Cancel');
   String get confirm => t('تأكيد', 'Confirm');
   String get save => t('حفظ', 'Save');

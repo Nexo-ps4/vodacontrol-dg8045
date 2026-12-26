@@ -8,6 +8,26 @@ All notable changes and official releases for **Router Wizard** (formerly VodaCo
 
 ---
 
+## [v3.2.0] — 2026-12-26 — Cleaner Login & About Screen
+
+### العربية
+- **تنظيف وتبسيط شاشة تسجيل الدخول:**
+  - إزالة الشارة العلوية الثابتة (`ZTE H1601P • DG8045`) واستبدالها بزر **«حول»** بتصميم Material You.
+  - إزالة أزرار الاختيار السريع المكررة أسفل قائمة الـ 62 راوتر (`اكتشاف تلقائي` / `ZTE H1601P` / `Huawei DG8045`) للاعتماد مباشرة على بطاقة اختيار الراوتر التلقائي الموحدة.
+- **إضافة شاشة «عن التطبيق والمطور» (`AboutScreen`):**
+  - متاحة مباشرة من الشريط العلوي لشاشة الدخول ومن تبويب الأدوات بتصميم Material You كامل.
+  - تعرض ملخصاً واضحاً لمميزات **Router Wizard** ودعم الـ 62 موديل من 12 شركة، مع بطاقة المطور: **شريف حسن / Sherif Hassan** (مطور تطبيقات مصري) وروابط تواصل مباشرة إلى تيليجرام **`@Maroon8`** ومستودع المشروع على GitHub.
+
+### English
+- **Cleaner Login Screen:**
+  - Removed the legacy `ZTE H1601P • DG8045` top badge and replaced it with a sleek Material You **About** button.
+  - Removed the 3 redundant quick-select chips (`Auto Detect` / `ZTE H1601P` / `Huawei DG8045`) below the unified 62-router auto-detect selector card.
+- **New Material You About & Developer Screen (`AboutScreen`):**
+  - Accessible from both the Login top bar and the Tools tab.
+  - Presents a concise overview of **Router Wizard** features and 62-router / 12-brand support alongside developer credits (**Sherif Hassan / شريف حسن** — Egyptian App Developer) with one-tap links to Telegram (**`@Maroon8`**) and the GitHub repository.
+
+---
+
 ## [v3.1.0] — 2026-12-26 — Material You Design
 
 ### العربية

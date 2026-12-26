@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../core/app_controller.dart';
 import '../../core/theme.dart';
 import '../widgets/vivid_widgets.dart';
+import 'about_screen.dart';
 
 class ToolsTab extends StatefulWidget {
   final AppController controller;
@@ -451,9 +452,46 @@ class _ToolsTabState extends State<ToolsTab> {
               ),
             ),
           ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 14),
 
-        // 4. Logout Button
+        // 4. About App & Developer Card
+        Card(
+          child: ListTile(
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            leading: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(
+                Icons.info_outline_rounded,
+                color: Theme.of(context).colorScheme.onSecondaryContainer,
+              ),
+            ),
+            title: Text(
+              s.aboutTitle,
+              style: const TextStyle(fontWeight: FontWeight.w900),
+            ),
+            subtitle: Text(
+              s.t(
+                'Router Wizard ${AboutScreen.appVersion} • شريف حسن (${AboutScreen.telegramHandle})',
+                'Router Wizard ${AboutScreen.appVersion} • Sherif Hassan (${AboutScreen.telegramHandle})',
+              ),
+              style: const TextStyle(fontSize: 12),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => AboutScreen(controller: c),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 20),
+
+        // 5. Logout Button
         OutlinedButton.icon(
           onPressed: c.disconnect,
           style: OutlinedButton.styleFrom(

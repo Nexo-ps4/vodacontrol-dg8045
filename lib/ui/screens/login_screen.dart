@@ -6,6 +6,7 @@ import '../../core/theme.dart';
 import '../../models/router_catalog.dart';
 import '../../models/router_models.dart';
 import '../widgets/vivid_widgets.dart';
+import 'about_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   final AppController controller;
@@ -176,10 +177,46 @@ class _LoginScreenState extends State<LoginScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const VividBadge(
-                        label: 'ZTE H1601P • DG8045',
-                        color: VividPalette.crimson,
-                        icon: Icons.router_rounded,
+                      InkWell(
+                        borderRadius: BorderRadius.circular(99),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => AboutScreen(controller: c),
+                          ),
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 13, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .secondaryContainer,
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.info_outline_rounded,
+                                size: 16,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSecondaryContainer,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                s.aboutShort,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12.5,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSecondaryContainer,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                       Row(
                         children: [
@@ -352,30 +389,6 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ],
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              (RouterCatalog.autoId, s.routerModelAuto, VividPalette.cyan),
-                              ('zte_h1601p', 'ZTE H1601P', VividPalette.violet),
-                              ('huawei_dg8045', 'Huawei DG8045', VividPalette.crimson),
-                            ].map((entry) {
-                              final (id, label, color) = entry;
-                              final selected = c.savedModelId == id;
-                              return ChoiceChip(
-                                label: Text(label),
-                                selected: selected,
-                                selectedColor: color.withValues(alpha: 0.22),
-                                labelStyle: TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 12,
-                                  color: selected ? color : null,
-                                ),
-                                onSelected: (_) => c.setSelectedModelId(id),
-                              );
-                            }).toList(),
                           ),
                           const SizedBox(height: 14),
                           TextField(

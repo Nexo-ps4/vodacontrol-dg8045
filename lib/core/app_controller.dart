@@ -454,6 +454,17 @@ class AppController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<bool> openExternalUrl(String url) async {
+    try {
+      final ok = await _nativeChannel.invokeMethod<bool>('openExternalUrl', {
+        'url': url,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> toggleLanguage() async {
     _isArabic = !_isArabic;
     notifyListeners();

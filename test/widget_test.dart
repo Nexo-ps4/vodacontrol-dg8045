@@ -18,9 +18,17 @@ void main() {
     // Verify Arabic login screen & Router Wizard branding + 62-router selector
     expect(find.text('Router Wizard'), findsOneWidget);
     expect(find.text('اتصال بالراوتر'), findsOneWidget);
-    expect(find.text('ZTE H1601P'), findsOneWidget);
-    expect(find.text('Huawei DG8045'), findsOneWidget);
+    expect(find.text('ZTE H1601P • DG8045'), findsNothing);
     expect(find.text('62'), findsOneWidget);
+
+    // Open About screen and verify developer details
+    await tester.tap(find.text('حول'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('شريف حسن'), findsWidgets);
+    expect(find.textContaining('Sherif Hassan'), findsWidgets);
+    expect(find.text('@Maroon8'), findsWidgets);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
 
     // Toggle to English
     await tester.tap(find.text('English'));

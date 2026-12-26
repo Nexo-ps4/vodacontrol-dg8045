@@ -784,7 +784,7 @@ class ZteH1601pClient implements RouterClient {
   /// Verifies that the active ZTE session can actually read protected XML data
   /// rather than returning `SessionTimeout`.
   Future<bool> _verifySessionLive() async {
-    const checkTimeout = Duration(seconds: 5);
+    const checkTimeout = Duration(seconds: 3);
     Future<bool> checkDirect(String dataTag) async {
       try {
         final probe = await _rawRequest(
@@ -822,24 +822,19 @@ class ZteH1601pClient implements RouterClient {
     }
 
     // 1. Try any `.lua` menuData tags advertised directly by the authenticated `/` shell
-    for (final tag in _shellLuaTags.take(3)) {
+    for (final tag in _shellLuaTags.take(2)) {
       if (await checkDirect(tag)) return true;
     }
 
-    // 2. Standard ZTE V9+ view/data pairs
+    // 2. Fast ZTE V9+ view/data liveness probes
     if (await checkPair('statusMgr', 'devmgr_statusmgr_lua.lua')) return true;
-    if (await checkPair('localNetStatus', 'accessdev_landevs_lua.lua')) {
-      return true;
-    }
     if (await checkPair('localNetStatus', 'accessdev_ssiddev_lua.lua')) {
       return true;
     }
-    if (await checkPair('homePage', 'accessdev_homepage_lua.lua')) return true;
-    if (await checkPair('wlanBasic', 'wlan_wlansssidconf_lua.lua')) return true;
-    if (await checkPair('wlanConfig', 'wlan_wlanssidconf_lua.lua')) return true;
-    if (await checkPair('dslWanStatus', 'dsl_interface_status_lua.lua')) {
+    if (await checkPair('localNetStatus', 'accessdev_landevs_lua.lua')) {
       return true;
     }
+    if (await checkPair('wlanBasic', 'wlan_wlansssidconf_lua.lua')) return true;
     return false;
   }
 
@@ -1111,8 +1106,8 @@ class ZteH1601pClient implements RouterClient {
         'baseUrl': _baseUrl,
         'username': creds.username,
         'password': creds.password,
-        'timeoutMs': 16000,
-      }).timeout(const Duration(seconds: 18));
+        'timeoutMs': 10000,
+      }).timeout(const Duration(seconds: 12));
     } on TimeoutException {
       _recordLog('WEBVIEW', _baseUrl, 408, 'timeout: WebView login timed out');
       throw const RouterException(

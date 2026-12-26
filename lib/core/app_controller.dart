@@ -95,7 +95,9 @@ class AppController extends ChangeNotifier {
   RouterSnapshot? get snapshot => _snapshot;
   String get activeBaseUrl => _client?.activeBaseUrl ?? '';
   List<ApiLogEntry> get apiLogs =>
-      _client != null ? _client!.logs : _lastAttemptLogs;
+      (_lastAttemptLogs.isNotEmpty && _lastError != null)
+          ? _lastAttemptLogs
+          : (_client != null ? _client!.logs : _lastAttemptLogs);
 
   List<ConnectedDevice> get unacknowledgedNewDevices =>
       _snapshot?.devices.where((d) => d.isNewDevice).toList() ?? const [];
@@ -572,14 +574,16 @@ class AppController extends ChangeNotifier {
         _snapshot = snap;
         _lastAttemptLogs = const [];
       }().timeout(
-        const Duration(seconds: 35),
-        onTimeout: () => throw RouterException(
-          code: RouterErrorCode.unreachable,
-          messageEn:
-              'Connection timed out after 35s (${creds.cleanHost}). Tap Diagnostics below to inspect router responses or open the router web panel.',
-          messageAr:
-              'انتهت مهلة الاتصال بالراوتر بعد 35 ثانية (${creds.cleanHost}). تأكد من اختيار موديل الراوتر الصحيح أو اضغط «تفاصيل التشخيص» بالأسفل.',
-        ),
+        const Duration(seconds: 45),
+        onTimeout: () {
+          throw RouterException(
+            code: RouterErrorCode.unreachable,
+            messageEn:
+                'Connection timed out after 45s (${creds.cleanHost}). Tap Diagnostics below to inspect router responses or open the router web panel.',
+            messageAr:
+                'انتهت مهلة الاتصال بالراوتر بعد 45 ثانية (${creds.cleanHost}). تأكد من اختيار موديل الراوتر الصحيح أو اضغط «تفاصيل التشخيص» بالأسفل.',
+          );
+        },
       );
 
       if (gen != _connectGeneration) {
@@ -607,17 +611,23 @@ class AppController extends ChangeNotifier {
       return null;
     } on RouterException catch (e) {
       if (gen != _connectGeneration) return null;
+      _connectGeneration++;
       _pendingConnectClient = null;
       _lastAttemptLogs = List.of(client.logs);
       client.dispose();
       _lastError = e.localized(_isArabic);
+      _isBusy = false;
+      notifyListeners();
       return _lastError;
     } catch (e) {
       if (gen != _connectGeneration) return null;
+      _connectGeneration++;
       _pendingConnectClient = null;
       _lastAttemptLogs = List.of(client.logs);
       client.dispose();
       _lastError = e.toString();
+      _isBusy = false;
+      notifyListeners();
       return _lastError;
     } finally {
       if (gen == _connectGeneration) {
@@ -701,7 +711,8 @@ class AppController extends ChangeNotifier {
   String buildDiagnosticsReport() {
     final buf = StringBuffer();
     buf.writeln('Router Wizard Diagnostics (${DateTime.now().toIso8601String()})');
-    buf.writeln('Host: ${_client?.activeBaseUrl ?? _savedHost}');
+    final activeHost = _client?.activeBaseUrl ?? '';
+    buf.writeln('Host: ${activeHost.isNotEmpty ? activeHost : _savedHost}');
     buf.writeln('Model: ${_snapshot?.info.model ?? selectedModelSpec?.fullName ?? _savedRouterModel.name}');
     if (_snapshot != null) {
       buf.writeln(

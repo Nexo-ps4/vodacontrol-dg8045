@@ -8,6 +8,22 @@ All notable changes and official releases for **Router Wizard** (formerly VodaCo
 
 ---
 
+## [v3.2.8] — 2026-12-26 — Off-Screen WebView Layout Fix, Faster Probes & Timeout Log Preservation
+
+### العربية
+- **إصلاح مهلة الاتصال (35 ثانية) وتسريع تسجيل الدخول عبر WebView على ZTE H188A:**
+  - استبدال `View.INVISIBLE` وحجم `1×1` لـ WebView الخفي بنافذة حقيقية خارج الشاشة (`800×1200` بـ `alpha = 0`) وفحص CSS `display`/`visibility` على العناصر الأبوية حتى يتمكن WebView من كتابة البيانات والضغط على زر الدخول خلال ثوانٍ بدلاً من الانتظار حتى انتهاء المهلة.
+  - تسريع فحص الجلسة (`_verifySessionLive` إلى 3 ثوانٍ) وتقليل مهلة WebView إلى 10 ثوانٍ ورفع مهلة الاتصال الإجمالية إلى 45 ثانية.
+  - منع تعارض المهلة المنتهية (`_connectGeneration++`) من استبدال الجلسة بـ client منتهي الصلاحية أو مسح سجلات التشخيص، وضمان ظهور عنوان الراوتر `Host` وسجلات المحاولة الفاشلة بالكامل عند انتهاء المهلة.
+
+### English
+- **Fixed 35s Connection Timeout & Hidden WebView Layout Bug on ZTE H188A:**
+  - Replaced `1x1` `View.INVISIBLE` hidden WebView with an off-screen `800x1200` (`alpha = 0`, `translationX = -10000`) viewport and ancestor-walking CSS `display`/`visibility` checks so WebView fills credentials and submits cleanly in seconds instead of hanging.
+  - Tightened `_verifySessionLive` to 3s, WebView timeout to 10s, and raised overall connect timeout to 45s.
+  - Fixed an orphaned-timeout race in `AppController._connectWithClient` (`_connectGeneration++` on error/timeout) that could overwrite `_client` with a disposed client and wipe `_lastAttemptLogs`, and ensured diagnostics always display `Host` and full failed-attempt logs.
+
+---
+
 ## [v3.2.7] — 2026-12-26 — ZTE H188A WebView Login Fix & Live `menuTreeObj` Discovery
 
 ### العربية

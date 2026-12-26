@@ -413,7 +413,10 @@ class MainActivity : FlutterActivity() {
 
         val root = window?.decorView as? ViewGroup
         val webView = WebView(this)
-        webView.visibility = View.INVISIBLE
+        webView.alpha = 0f
+        webView.translationX = -10000f
+        webView.isFocusable = false
+        webView.isClickable = false
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -611,11 +614,15 @@ class MainActivity : FlutterActivity() {
 
                   function isVis(el) {
                     if (!el) return false;
-                    try {
-                      var st = window.getComputedStyle(el);
-                      if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
-                    } catch(_) {}
-                    return !!(el.offsetParent !== null || el.offsetWidth > 0 || el.offsetHeight > 0);
+                    var cur = el;
+                    for (var d = 0; d < 6 && cur && cur.nodeType === 1; d++) {
+                      try {
+                        var st = window.getComputedStyle(cur);
+                        if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
+                      } catch(_) {}
+                      cur = cur.parentElement;
+                    }
+                    return true;
                   }
 
                   var passVisible = isVis(passEl);
@@ -784,7 +791,7 @@ class MainActivity : FlutterActivity() {
         }
         mainHandler.postDelayed(timeoutRunnable!!, timeoutMs.toLong())
 
-        root?.addView(webView, ViewGroup.LayoutParams(1, 1))
+        root?.addView(webView, ViewGroup.LayoutParams(800, 1200))
         webView.loadUrl(baseUrl)
     }
 

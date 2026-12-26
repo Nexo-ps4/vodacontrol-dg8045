@@ -120,6 +120,17 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "zteAesEncryptBatch" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val fields = call.argument<Map<String, String>>("fields") ?: emptyMap()
+                        val pem = call.argument<String>("rsaPubKeyPem")
+                        try {
+                            result.success(zteAesEncryptBatch(fields, pem))
+                        } catch (t: Throwable) {
+                            result.error("CRYPTO_ERROR", t.message ?: t.toString(), null)
+                        }
+                    }
+
                     "zteRsaEncrypt" -> {
                         val plaintext = call.argument<String>("plaintext") ?: ""
                         val pem = call.argument<String>("rsaPubKeyPem")
@@ -347,6 +358,36 @@ class MainActivity : FlutterActivity() {
         val wrappedKey = zteRsaEncrypt("$cryptoKey+$cryptoIv", rsaPubKeyPem)
         return mapOf(
             "ciphertext" to encBase64,
+            "encode" to wrappedKey,
+        )
+    }
+
+    private fun zteAesEncryptBatch(
+        fields: Map<String, String>,
+        rsaPubKeyPem: String?,
+    ): Map<String, Any> {
+        val rng = SecureRandom()
+        fun randomDigits(len: Int): String =
+            (0 until len).map { ('0'.code + rng.nextInt(10)).toChar() }.joinToString("")
+
+        val cryptoKey = randomDigits(16)
+        val cryptoIv = randomDigits(16)
+        val keyBytes = sha256Bytes(cryptoKey)
+        val ivBytes = sha256Bytes(cryptoIv).copyOfRange(0, 16)
+
+        val encrypted = mutableMapOf<String, String>()
+        for ((k, v) in fields) {
+            val src = v.toByteArray(Charsets.UTF_8)
+            val paddedLen = if (src.isEmpty()) 16 else ((src.size + 15) / 16) * 16
+            val padded = ByteArray(paddedLen)
+            System.arraycopy(src, 0, padded, 0, src.size)
+            val cipher = Cipher.getInstance("AES/CBC/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(ivBytes))
+            encrypted[k] = Base64.encodeToString(cipher.doFinal(padded), Base64.NO_WRAP)
+        }
+        val wrappedKey = zteRsaEncrypt("$cryptoKey+$cryptoIv", rsaPubKeyPem)
+        return mapOf(
+            "fields" to encrypted,
             "encode" to wrappedKey,
         )
     }

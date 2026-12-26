@@ -367,13 +367,20 @@ class ZteH1601pClient implements RouterClient {
     }
   }
 
-  Future<String> _maybeDecryptField(String value, bool encoded) async {
-    if (!encoded || value.isEmpty || _sessionTmpToken.isEmpty) return value;
+  Future<String> _maybeDecryptField(
+    String value,
+    bool encoded, {
+    String? decryptToken,
+  }) async {
+    final tok = (decryptToken != null && decryptToken.isNotEmpty)
+        ? decryptToken
+        : _sessionTmpToken;
+    if (!encoded || value.isEmpty || tok.isEmpty) return value;
     if (useNativeTransport) {
       try {
         final dec = await _nativeHttp.invokeMethod<String>('zteAesDecrypt', {
           'ciphertext': value,
-          'token': _sessionTmpToken,
+          'token': tok,
         });
         if (dec != null && dec.isNotEmpty) return dec;
       } catch (_) {}
@@ -381,28 +388,34 @@ class ZteH1601pClient implements RouterClient {
     return value;
   }
 
-  Future<({String value, String? encodeKey})> _maybeEncryptField(
-      String plain, bool shouldEncode) async {
-    if (!shouldEncode || !_setEncode || plain.isEmpty) {
-      return (value: plain, encodeKey: null);
+  /// Encrypts multiple ZTE POST fields using a SINGLE shared random AES key/IV
+  /// and returns one RSA-wrapped `encode` key so ZTE firmware can decrypt all fields cleanly.
+  Future<({Map<String, String> values, String? encodeKey})> _maybeEncryptBatch(
+    Map<String, String> plainFields, {
+    required bool encrypt,
+  }) async {
+    if (!encrypt || plainFields.isEmpty || !useNativeTransport) {
+      return (values: plainFields, encodeKey: null);
     }
-    if (useNativeTransport) {
-      try {
-        final res = await _nativeHttp
-            .invokeMethod<Map<Object?, Object?>>('zteAesEncryptAndWrap', {
-          'plaintext': plain,
-          'rsaPubKeyPem': _rsaPubKeyPem,
-        });
-        if (res != null) {
-          final ct = (res['ciphertext'] ?? '').toString();
-          final enc = (res['encode'] ?? '').toString();
-          if (ct.isNotEmpty && enc.isNotEmpty) {
-            return (value: ct, encodeKey: enc);
+    try {
+      final res = await _nativeHttp
+          .invokeMethod<Map<Object?, Object?>>('zteAesEncryptBatch', {
+        'fields': plainFields,
+        'rsaPubKeyPem': _rsaPubKeyPem,
+      });
+      if (res != null) {
+        final rawMap = res['fields'];
+        final enc = (res['encode'] ?? '').toString();
+        if (rawMap is Map && enc.isNotEmpty) {
+          final out = <String, String>{};
+          rawMap.forEach((k, v) => out[k.toString()] = v.toString());
+          if (out.length == plainFields.length) {
+            return (values: out, encodeKey: enc);
           }
         }
-      } catch (_) {}
-    }
-    return (value: plain, encodeKey: null);
+      }
+    } catch (_) {}
+    return (values: plainFields, encodeKey: null);
   }
 
   Future<String?> _computeCheckHeader(String body) async {
@@ -770,7 +783,11 @@ class ZteH1601pClient implements RouterClient {
     if (await checkPair('localNetStatus', 'accessdev_landevs_lua.lua')) {
       return true;
     }
+    if (await checkPair('localNetStatus', 'accessdev_ssiddev_lua.lua')) {
+      return true;
+    }
     if (await checkPair('wlanBasic', 'wlan_wlansssidconf_lua.lua')) return true;
+    if (await checkPair('wlanConfig', 'wlan_wlanssidconf_lua.lua')) return true;
     return false;
   }
 
@@ -1129,18 +1146,23 @@ class ZteH1601pClient implements RouterClient {
   Future<void> logout() async {
     if (!_loggedIn) return;
     try {
+      final tok =
+          _sessionTmpToken.isNotEmpty ? _sessionTmpToken : _sessionToken;
       final body = encodeZteForm([
         const MapEntry('IF_LogOff', '1'),
-        MapEntry('_sessionTOKEN', _sessionToken),
+        MapEntry('_sessionTOKEN', tok),
       ]);
+      final checkHeader = await _computeCheckHeader(body);
       await _rawRequest(
         'POST',
         '/?_type=loginData&_tag=logout_entry',
         formBody: body,
+        extraHeaders: checkHeader != null ? {'Check': checkHeader} : null,
         customTimeout: const Duration(seconds: 4),
       );
     } catch (_) {}
     _loggedIn = false;
+    _sessionTmpToken = '';
     _cookies
       ..clear()
       ..['_TESTCOOKIESUPPORT'] = '1';
@@ -1206,11 +1228,12 @@ class ZteH1601pClient implements RouterClient {
 
   /// Dynamically discovers and fetches Wi-Fi On/Off, SSID, and RF XML payloads
   /// across ZTE V9+ variants (H1601P, H188A V2/V2.1/V6, H288A, F670L, etc.).
-  Future<({String onoffXml, String ssidXml, String rfXml})>
+  Future<({String onoffXml, String ssidXml, String rfXml, String ssidToken})>
       _fetchWifiBundle() async {
     String? onoffXml;
     String? ssidXml;
     String? rfXml;
+    String ssidToken = '';
 
     Future<void> probeView(String viewTag) async {
       String viewHtml = '';
@@ -1223,6 +1246,7 @@ class ZteH1601pClient implements RouterClient {
         return;
       }
       if (isSessionTimeout(viewHtml)) return;
+      final viewToken = _sessionTmpToken;
 
       final advertised = extractAdvertisedLuaTags(viewHtml);
       final tagsToTry = <String>[
@@ -1269,6 +1293,7 @@ class ZteH1601pClient implements RouterClient {
         }
         if (hasSsid && ssidXml == null) {
           ssidXml = xml;
+          ssidToken = _sessionTmpToken.isNotEmpty ? _sessionTmpToken : viewToken;
           _wlanSsidView = viewTag;
           _wlanSsidTag = tag;
         }
@@ -1321,6 +1346,7 @@ class ZteH1601pClient implements RouterClient {
       onoffXml: onoffXml ?? '',
       ssidXml: ssidXml ?? '',
       rfXml: rfXml ?? '',
+      ssidToken: ssidToken,
     );
   }
 
@@ -1661,7 +1687,11 @@ class ZteH1601pClient implements RouterClient {
     final rfList = _parseRfConfigs(wifiBundle.rfXml);
     _lastRfConfigs = rfList;
 
-    final ssidData = await _parseWifiNetworks(wifiBundle.ssidXml, rfList);
+    final ssidData = await _parseWifiNetworks(
+      wifiBundle.ssidXml,
+      rfList,
+      decryptToken: wifiBundle.ssidToken,
+    );
     _lastSsids = ssidData.raw;
     final wifiNetworks = ssidData.configs;
 
@@ -1740,9 +1770,14 @@ class ZteH1601pClient implements RouterClient {
     final m = items.isNotEmpty
         ? items.first
         : (parseXmlInstances(xml).firstOrNull ?? const {});
-    final modelRaw = m['ModelName'] ?? '';
+    final modelRaw = (m['ModelName'] ?? '').trim();
+    final modelDisplay = modelRaw.isEmpty
+        ? 'ZTE Home Gateway'
+        : (modelRaw.toUpperCase().startsWith('ZTE')
+            ? modelRaw
+            : 'ZTE $modelRaw');
     return RouterInfo(
-      model: modelRaw.isEmpty ? 'ZTE ZXHN H1601P' : 'ZTE $modelRaw',
+      model: modelDisplay,
       serialNumber: m['SerialNumber'] ?? m['Sn'] ?? '',
       softwareVersion: m['SoftwareVer'] ?? '',
       hardwareVersion: m['HardwareVer'] ?? '',
@@ -1975,7 +2010,11 @@ class ZteH1601pClient implements RouterClient {
   }
 
   Future<({List<WifiSsidConfig> configs, List<_ZteSsidRaw> raw})>
-      _parseWifiNetworks(String xml, List<_ZteRfRaw> rfList) async {
+      _parseWifiNetworks(
+    String xml,
+    List<_ZteRfRaw> rfList, {
+    String? decryptToken,
+  }) async {
     final apList = parseXmlObject(xml, 'OBJ_WLANAP_ID');
     final pskList = parseXmlObject(xml, 'OBJ_WLANPSK_ID');
     final encodedFields = extractEncodedFields(xml);
@@ -2016,7 +2055,11 @@ class ZteH1601pClient implements RouterClient {
           (ap['ESSID'] ?? ap['SSID'] ?? ap['SsidName'] ?? '').trim();
       String ssid = rawSsid;
       if (ssidIsEncoded || (_getEncode && _looksLikeAesBase64(rawSsid))) {
-        final dec = await _maybeDecryptField(rawSsid, true);
+        final dec = await _maybeDecryptField(
+          rawSsid,
+          true,
+          decryptToken: decryptToken,
+        );
         if (dec.isNotEmpty && !dec.contains('\uFFFD')) {
           ssid = dec.trim();
         }
@@ -2038,7 +2081,11 @@ class ZteH1601pClient implements RouterClient {
       final rawPass = psk['KeyPassphrase'] ?? psk['PreSharedKey'] ?? '';
       String decryptedPass = rawPass;
       if (passIsEncoded || (_getEncode && _looksLikeAesBase64(rawPass))) {
-        decryptedPass = await _maybeDecryptField(rawPass, true);
+        decryptedPass = await _maybeDecryptField(
+          rawPass,
+          true,
+          decryptToken: decryptToken,
+        );
       }
 
       final rf = rfList.where((r) => r.band == band).firstOrNull;
@@ -2427,18 +2474,31 @@ class ZteH1601pClient implements RouterClient {
     final rawAp = raw?.rawAp ?? const <String, String>{};
     final rawPsk = raw?.rawPsk ?? const <String, String>{};
 
+    final hasPass =
+        security != 'None' && newPassword != null && newPassword.isNotEmpty;
+    final keyField = rawPsk.containsKey('PreSharedKey') &&
+            !rawPsk.containsKey('KeyPassphrase')
+        ? 'PreSharedKey'
+        : 'KeyPassphrase';
+
     Future<List<MapEntry<String, String>>> buildSsidFields({
       required bool encryptPass,
       required bool encryptSsid,
     }) async {
       final cleanSsid = ssid.trim();
-      String? encodeKey;
-      String wireSsid = cleanSsid;
+      final toEncrypt = <String, String>{};
       if (encryptSsid && useNativeTransport) {
-        final encS = await _maybeEncryptField(cleanSsid, true);
-        wireSsid = encS.value;
-        encodeKey ??= encS.encodeKey;
+        toEncrypt['ESSID'] = cleanSsid;
       }
+      if (hasPass && encryptPass && useNativeTransport) {
+        toEncrypt[keyField] = newPassword;
+      }
+      final batch = await _maybeEncryptBatch(
+        toEncrypt,
+        encrypt: toEncrypt.isNotEmpty,
+      );
+      final wireSsid = batch.values['ESSID'] ?? cleanSsid;
+      final encodeKey = batch.encodeKey;
 
       final fields = <MapEntry<String, String>>[
         const MapEntry('IF_ACTION', 'Apply'),
@@ -2464,20 +2524,8 @@ class ZteH1601pClient implements RouterClient {
         MapEntry('MaxUserNum', '${raw?.maxClients ?? 32}'),
       ];
 
-      if (security != 'None' &&
-          newPassword != null &&
-          newPassword.isNotEmpty) {
-        final keyField = rawPsk.containsKey('PreSharedKey') &&
-                !rawPsk.containsKey('KeyPassphrase')
-            ? 'PreSharedKey'
-            : 'KeyPassphrase';
-        if (encryptPass && useNativeTransport) {
-          final enc = await _maybeEncryptField(newPassword, true);
-          fields.add(MapEntry(keyField, enc.value));
-          encodeKey = enc.encodeKey ?? encodeKey;
-        } else {
-          fields.add(MapEntry(keyField, newPassword));
-        }
+      if (hasPass) {
+        fields.add(MapEntry(keyField, batch.values[keyField] ?? newPassword));
       }
       if (encodeKey != null && encodeKey.isNotEmpty) {
         fields.add(MapEntry('encode', encodeKey));
@@ -2502,13 +2550,12 @@ class ZteH1601pClient implements RouterClient {
     } on RouterException catch (e) {
       if (e.code != RouterErrorCode.rejected ||
           !useNativeTransport ||
-          newPassword == null ||
-          newPassword.isEmpty) {
+          (!hasPass && !preferEncSsid)) {
         rethrow;
       }
-      // Retry once toggling encryption on KeyPassphrase in case firmware disagrees with commConf
+      // Retry once toggling encryption in case firmware disagrees with commConf
       final fallbackFields = await buildSsidFields(
-        encryptPass: !preferEncPass,
+        encryptPass: hasPass ? !preferEncPass : false,
         encryptSsid: false,
       );
       await _postMenuData(
@@ -2992,22 +3039,34 @@ class ZteH1601pClient implements RouterClient {
     );
 
     final shouldEnc = _setEncode &&
-        (encoded.contains('Password') || encoded.contains('NewPassword'));
-    final encOld = await _maybeEncryptField(oldPassword, shouldEnc);
-    final encNew = await _maybeEncryptField(newPassword, shouldEnc);
+        (encoded.isEmpty ||
+            encoded.contains('Password') ||
+            encoded.contains('NewPassword'));
 
-    final fields = <MapEntry<String, String>>[
-      const MapEntry('IF_ACTION', 'Apply'),
-      MapEntry('_InstID', target['_InstID'] ?? 'IGD.AU1'),
-      MapEntry('Right', target['Right'] ?? '1'),
-      MapEntry('Enable', target['Enable'] ?? '1'),
-      MapEntry('Username', target['Username'] ?? activeUser),
-      MapEntry('Password', encOld.value),
-      MapEntry('NewPassword', encNew.value),
-      if (encNew.encodeKey != null) MapEntry('encode', encNew.encodeKey!),
-    ];
+    Future<List<MapEntry<String, String>>> buildPassFields(bool encrypt) async {
+      final batch = await _maybeEncryptBatch(
+        {'Password': oldPassword, 'NewPassword': newPassword},
+        encrypt: encrypt,
+      );
+      return <MapEntry<String, String>>[
+        const MapEntry('IF_ACTION', 'Apply'),
+        MapEntry('_InstID', target['_InstID'] ?? 'IGD.AU1'),
+        MapEntry('Right', target['Right'] ?? '1'),
+        MapEntry('Enable', target['Enable'] ?? '1'),
+        MapEntry('Username', target['Username'] ?? activeUser),
+        MapEntry('Password', batch.values['Password'] ?? oldPassword),
+        MapEntry('NewPassword', batch.values['NewPassword'] ?? newPassword),
+        if (batch.encodeKey != null && batch.encodeKey!.isNotEmpty)
+          MapEntry('encode', batch.encodeKey!),
+      ];
+    }
 
-    await _postMenuData(accView, accTag, fields);
+    try {
+      await _postMenuData(accView, accTag, await buildPassFields(shouldEnc));
+    } on RouterException catch (e) {
+      if (e.code != RouterErrorCode.rejected || !useNativeTransport) rethrow;
+      await _postMenuData(accView, accTag, await buildPassFields(!shouldEnc));
+    }
   }
 
   @override

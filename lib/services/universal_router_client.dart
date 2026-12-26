@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 
 import '../models/router_catalog.dart';
@@ -363,32 +364,58 @@ class UniversalRouterClient implements RouterClient {
 
   Future<bool> _tryZteLegacyLogin(RouterCredentials creds) async {
     try {
-      final root = await _rawRequest('GET', '/');
+      final root = await _rawRequest('GET', '/', customTimeout: const Duration(seconds: 6));
       final tokMatch = RegExp(
         r'''Frm_Logintoken["']?\s*(?:value=|[:=])\s*["']?(\d+)''',
         caseSensitive: false,
       ).firstMatch(root.body);
-      if (tokMatch != null || root.body.contains('getpage.gch')) {
+      final randMatch = RegExp(
+        r'''Frm_Loginchecktoken["']?\s*(?:value=|[:=])\s*["']?([0-9A-Za-z]+)''',
+        caseSensitive: false,
+      ).firstMatch(root.body);
+      if (tokMatch != null ||
+          root.body.contains('getpage.gch') ||
+          root.body.contains('Frm_Username')) {
         final tok = tokMatch?.group(1) ?? '1';
-        final form =
-            'action=login&Username=${Uri.encodeComponent(creds.username)}&Password=${Uri.encodeComponent(creds.password)}&Frm_Logintoken=$tok';
-        final resp = await _rawRequest(
-          'POST',
-          '/',
-          body: form,
-          contentType: 'application/x-www-form-urlencoded',
-        );
-        if (resp.status == 200 || resp.status == 302) {
-          final low = resp.body.toLowerCase();
-          if (low.contains('login_error') || low.contains('incorrect')) {
-            throw const RouterException(
-              code: RouterErrorCode.badCredentials,
-              messageEn: 'Invalid ZTE username or password.',
-              messageAr: 'اسم المستخدم أو كلمة المرور غير صحيحة لراوتر ZTE.',
-            );
-          }
-          if (_cookies.isNotEmpty || resp.body.contains('getpage.gch')) {
-            return true;
+        final rand = randMatch?.group(1) ?? '';
+        // Try salted SHA-256 first on H168N V3.1 / F660 / H108N V2.5 if random token exists, then plaintext
+        final attempts = <String>[
+          if (rand.isNotEmpty)
+            sha256.convert(utf8.encode('${creds.password}$rand')).toString(),
+          creds.password,
+        ];
+        for (final pw in attempts) {
+          final form =
+              'action=login&Username=${Uri.encodeComponent(creds.username)}&Password=${Uri.encodeComponent(pw)}&Frm_Logintoken=$tok&frashnum=';
+          final resp = await _rawRequest(
+            'POST',
+            '/',
+            body: form,
+            contentType: 'application/x-www-form-urlencoded',
+          );
+          if (resp.status == 200 || resp.status == 302) {
+            final low = resp.body.toLowerCase();
+            if (low.contains('locked') || low.contains('exceed_max_session') || low.contains('already')) {
+              throw const RouterException(
+                code: RouterErrorCode.sessionBusy,
+                messageEn: 'Another user is logged in to ZTE router or login is locked.',
+                messageAr: 'توجد جلسة أخرى مفتوحة على راوتر ZTE أو تم قفل الدخول مؤقتاً.',
+              );
+            }
+            if ((low.contains('login_error') || low.contains('incorrect') || low.contains('password error')) &&
+                pw == attempts.last) {
+              throw const RouterException(
+                code: RouterErrorCode.badCredentials,
+                messageEn: 'Invalid ZTE username or password.',
+                messageAr: 'اسم المستخدم أو كلمة المرور غير صحيحة لراوتر ZTE.',
+              );
+            }
+            if (_cookies.isNotEmpty ||
+                resp.body.contains('getpage.gch') ||
+                resp.body.contains('template.gch') ||
+                resp.location.contains('template.gch')) {
+              return true;
+            }
           }
         }
       }
@@ -399,13 +426,23 @@ class UniversalRouterClient implements RouterClient {
   }
 
   Future<void> _loginViaWebView(RouterCredentials creds) async {
-    final res = await _nativeHttp
-        .invokeMethod<Map<Object?, Object?>>('webViewLogin', {
-      'baseUrl': _baseUrl,
-      'username': creds.username,
-      'password': creds.password,
-      'timeoutMs': 22000,
-    });
+    Map<Object?, Object?>? res;
+    try {
+      res = await _nativeHttp
+          .invokeMethod<Map<Object?, Object?>>('webViewLogin', {
+        'baseUrl': _baseUrl,
+        'username': creds.username,
+        'password': creds.password,
+        'timeoutMs': 14000,
+      }).timeout(const Duration(seconds: 16));
+    } on TimeoutException {
+      _recordLog('WEBVIEW', _baseUrl, 408, 'timeout: WebView login timed out');
+      throw RouterException(
+        code: RouterErrorCode.unreachable,
+        messageEn: 'Login to ${spec.fullName} timed out.',
+        messageAr: 'انتهت مهلة تسجيل الدخول لراوتر ${spec.fullName}.',
+      );
+    }
     final status = (res?['status'] ?? 'error').toString();
     final msg = (res?['message'] ?? '').toString();
     final cookie = (res?['cookie'] ?? '').toString();
@@ -492,6 +529,7 @@ class UniversalRouterClient implements RouterClient {
     final devices = _scrapeDevicesFromText(combinedText);
     final wanIp = _scrapeWanIp(combinedText);
     final fw = _scrapeFirmwareVersion(combinedText);
+    final scrapedSsid = _scrapeSsidName(combinedText);
 
     return RouterSnapshot(
       info: RouterInfo(
@@ -515,7 +553,7 @@ class UniversalRouterClient implements RouterClient {
         WifiSsidConfig(
           id: 'wifi_24',
           band: '2.4',
-          ssid: '${spec.brand}_2.4G',
+          ssid: scrapedSsid.isNotEmpty ? scrapedSsid : '${spec.brand}_2.4G',
           radioEnabled: true,
           ssidEnabled: true,
         ),
@@ -536,6 +574,26 @@ class UniversalRouterClient implements RouterClient {
       radio5Enabled: spec.has5Ghz,
       fetchedAt: DateTime.now(),
     );
+  }
+
+  static String _scrapeSsidName(String text) {
+    final patterns = [
+      RegExp(r'''(?:ESSID|SSIDName|SSID)\s*["']?\s*[:=]\s*["']([^"'<>\r\n]{1,32})["']'''),
+      RegExp(r'''<ParaName>ESSID</ParaName>\s*<ParaValue>([^<]{1,32})</ParaValue>'''),
+      RegExp(r'''Transfer_meaning\(['"]ESSID['"]\s*,\s*['"]([^'"]{1,32})['"]\)'''),
+      RegExp(
+        r'''<td[^>]*>\s*(?:ESSID|SSID(?:\s*Name)?)\s*:?\s*</td>\s*<td[^>]*>\s*([^<\r\n]{1,32}?)\s*</td>''',
+        caseSensitive: false,
+      ),
+    ];
+    for (final re in patterns) {
+      final m = re.firstMatch(text);
+      if (m != null) {
+        final v = m.group(1)!.trim();
+        if (v.isNotEmpty && v != 'NULL') return v;
+      }
+    }
+    return '';
   }
 
   Future<RouterSnapshot?> _fetchZyxelDalSnapshot() async {
@@ -636,7 +694,12 @@ class UniversalRouterClient implements RouterClient {
           '/',
         ];
       case RouterProtocolFamily.zteLegacyWeb:
-        return ['/status_dev_info_t.gch', '/lan_dev_info_t.gch', '/'];
+        return [
+          '/status_dev_info_t.gch',
+          '/status_wlan_info_t.gch',
+          '/lan_dev_info_t.gch',
+          '/',
+        ];
       case RouterProtocolFamily.tpLinkWeb:
         return ['/status/status_deviceinfo.htm', '/mainFrame.htm', '/'];
       case RouterProtocolFamily.dlinkWeb:
@@ -709,6 +772,31 @@ class UniversalRouterClient implements RouterClient {
         body: '{}',
         contentType: 'application/json',
       );
+      _loggedIn = false;
+      return;
+    }
+    if (spec.family == RouterProtocolFamily.zteLegacyWeb) {
+      String sessionTok = '';
+      try {
+        final pg = await _rawRequest(
+          'GET',
+          '/getpage.gch?pid=1002&nextpage=manager_dev_conf_t.gch',
+          customTimeout: const Duration(seconds: 5),
+        );
+        final m = RegExp(r'''_SESSION_TOKEN["']?\s*(?:value=|[:=])\s*["']([^"']+)["']''')
+            .firstMatch(pg.body);
+        if (m != null) sessionTok = m.group(1)!;
+      } catch (_) {}
+      try {
+        await _rawRequest(
+          'POST',
+          '/getpage.gch?pid=1002&nextpage=manager_dev_conf_t.gch',
+          body:
+              'IF_ACTION=devrestart&IF_ERRORSTR=SUCC&IF_ERRORPARAM=SUCC&IF_ERRORTYPE=-1&flag=1${sessionTok.isNotEmpty ? '&_SESSION_TOKEN=${Uri.encodeComponent(sessionTok)}' : ''}',
+          contentType: 'application/x-www-form-urlencoded',
+          customTimeout: const Duration(seconds: 6),
+        );
+      } catch (_) {}
       _loggedIn = false;
       return;
     }

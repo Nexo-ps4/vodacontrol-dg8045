@@ -8,6 +8,36 @@ All notable changes and official releases for **Router Wizard** (formerly VodaCo
 
 ---
 
+## [v3.2.4] — 2026-12-26 — Full Audit Across All 14 ZTE Routers (V9+ Lua & Legacy GCH)
+
+### العربية
+- **مراجعة شاملة وإصلاح 7 مشاكل إضافية عبر جميع راوترات ZTE الـ 14 (الحديثة `V9+ Lua` والقديمة `GCH/Web`):**
+  - **تشفير موحّد لحقول كلمات السر (`Shared-Key AES Batch`):** إضافة دالة `zteAesEncryptBatch` في الأندرويد بحيث يتم تشفير `ESSID` + `KeyPassphrase` عند حفظ الواي فاي و`Password` + `NewPassword` عند تغيير باسورد الراوتر بنفس مفتاح AES ومفتاح `encode` واحد (بدلاً من مفتاحين مختلفين كانا يتسببان في فشل فك تشفير أحد الحقلين على راوترات `H188A` / `H1601P` / `F670L` / `F680` / `H168N V3.5`).
+  - **حماية مفتاح فك تشفير اسم الشبكة وكلمة السر (`ssidToken`):** حفظ قيمة `_sessionTmpToken` لحظة جلب بيانات الواي فاي مباشرةً حتى لا يتغير المفتاح أثناء فحص باقي صفحات الراوتر فيظهر `ESSID` أو كلمة السر مشوهة.
+  - **إصلاح تسجيل الخروج على ZTE V9+ (`logout_entry`):** إرسال `_sessionTmpToken` الأحدث مع هيدر `Check` عند تسجيل الخروج لإغلاق الجلسة فعلياً على الراوتر ومنع رسالة `"System is busy / e_exceed_max_session"` عند الدخول التالي.
+  - **تحديث التحقق من الجلسة النشطة (`_verifySessionLive`):** التحقق من صفحات H188A الفعلية (`localNetStatus` و`wlanConfig`) لمنع خطأ الجلسة الوهمي.
+  - **إصلاحات شاملة لراوترات ZTE القديمة (`W300`, `H108N`, `H108N V2.5`, `H168N V3.1`, `H299N`, `F660`):**
+    - دعم تسجيل الدخول المشفّر بـ `SHA-256(password + Frm_Loginchecktoken)` إلى جانب الدخول العادي بـ `Frm_Logintoken` مع اكتشاف القفل وتعارض الجلسات.
+    - إضافة مهلة أمان `16 ثانية` لمنع تعليق "جاري الاتصال" أثناء تسجيل الدخول عبر WebView.
+    - قراءة اسم شبكة الواي فاي الحقيقي من `/status_wlan_info_t.gch` (سواء من JavaScript أو جداول HTML) بدلاً من الاسم الافتراضي `ZTE_2.4G`.
+    - تفعيل إعادة التشغيل المباشر (`IF_ACTION=devrestart`) لراوترات ZTE القديمة عبر `manager_dev_conf_t.gch`.
+  - **تصحيح اسم الموديل الافتراضي:** عرض `ZTE Home Gateway` عند غياب `ModelName` بدلاً من كتابة `H1601P` خطأً على موديلات ZTE الأخرى، ومنع تكرار كلمة `ZTE ZTE`.
+
+### English
+- **Comprehensive Audit & 7 Additional Fixes Across All 14 ZTE Routers (8 `zteLuaV9` + 6 `zteLegacyWeb`):**
+  - **Shared-Key AES Batch Encryption (`zteAesEncryptBatch`):** Native Kotlin batch encryptor encrypts multi-field ZTE V9+ writes (`ESSID` + `KeyPassphrase` in `updateWifiSsid`, and `Password` + `NewPassword` in `changeAdminPassword`) under a **single random `(cryptoKey, cryptoIv)`** and one RSA-wrapped `encode` parameter so firmware decrypts both fields cleanly, with automatic encryption/plaintext retry fallback.
+  - **Captured `ssidToken` Snapshot for AES Decryption:** Captures `_sessionTmpToken` at the exact moment `ssidXml` is fetched so later view probes cannot overwrite the AES key used to decrypt `ESSID` and `KeyPassphrase`.
+  - **Proper ZTE V9+ Session Release on Logout:** `logout()` now sends the fresh `_sessionTmpToken` + RSA `Check` header to `logout_entry`, preventing `"System is busy / e_exceed_max_session"` on subsequent logins.
+  - **H188A-Aware Session Liveness Check:** `_verifySessionLive()` now checks H188A endpoints (`localNetStatus/accessdev_ssiddev_lua.lua` and `wlanConfig/wlan_wlanssidconf_lua.lua`).
+  - **Legacy ZTE GCH/Web Fixes (`W300`, `H108N`, `H108N V2.5`, `H168N V3.1`, `H299N`, `F660`):**
+    - Upgraded login to support salted `SHA-256(password + Frm_Loginchecktoken)` and plaintext `Frm_Logintoken`, plus lockout/session-busy detection.
+    - Added 16s Dart timeout around headless WebView login to prevent hanging on "Connecting...".
+    - Scrapes real Wi-Fi SSID from `/status_wlan_info_t.gch` (JS assignments, XML, and HTML tables) instead of showing placeholder `ZTE_2.4G`.
+    - Implemented native `IF_ACTION=devrestart` reboot via `manager_dev_conf_t.gch`.
+  - **Clean ZTE Model Naming:** Falls back to `ZTE Home Gateway` instead of hardcoding `ZTE ZXHN H1601P` and avoids duplicate `ZTE ZTE` prefixes.
+
+---
+
 ## [v3.2.3] — 2026-12-26 — ZTE Password Save, SSID Display, DNS & Reboot Fixes
 
 ### العربية

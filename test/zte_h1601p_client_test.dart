@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+import 'package:dg8045_controller/models/router_catalog.dart';
 import 'package:dg8045_controller/models/router_models.dart';
 import 'package:dg8045_controller/services/auto_router_client.dart';
+import 'package:dg8045_controller/services/universal_router_client.dart';
 import 'package:dg8045_controller/services/zte_h1601p_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -873,6 +876,7 @@ void main() {
       var savedDnsSource = '1';
       var h188Rebooted = false;
       var activeTmpToken = 'tmp001';
+      var logoutTokenSent = '';
 
       h188Server.listen((HttpRequest req) async {
         final type = req.uri.queryParameters['_type'] ?? '';
@@ -899,6 +903,12 @@ void main() {
             req.response.headers.add('Set-Cookie', 'SID=h188sid; Path=/');
             send('{"login_need_refresh":1,"sess_token":"h188tok"}');
           }
+          return;
+        }
+        if (type == 'loginData' && tag == 'logout_entry') {
+          logoutTokenSent = form['_sessionTOKEN'] ?? '';
+          h188LoggedIn = false;
+          send('{"login_need_refresh":1}');
           return;
         }
         if (type == 'loginData' && tag == 'login_token') {
@@ -1076,9 +1086,108 @@ void main() {
       expect(savedDnsSource, '0');
       expect(savedDns1, '1.1.1.1');
 
-      // Reboot via rebootAndReset + fresh _sessionTmpToken
+      // Logout while active must send the fresh _sessionTmpToken (not stale login _sessionToken)
+      await client.logout();
+      expect(logoutTokenSent, 'tmp_lanMgrIpv4_ok');
+
+      // Re-login and reboot via rebootAndReset + fresh _sessionTmpToken
+      await client.login(RouterCredentials(
+        host: h188Url,
+        username: 'vodafone',
+        password: 'secret',
+      ));
       await client.reboot();
       expect(h188Rebooted, isTrue);
+    });
+
+    test(
+        'ZTE legacy GCH router (H168N V3.1) supports salted SHA-256 login, real SSID scraping, and devrestart reboot',
+        () async {
+      final legacyServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => legacyServer.close(force: true));
+      final legacyUrl = 'http://127.0.0.1:${legacyServer.port}';
+      const randSalt = '98765432';
+      final expectedHash =
+          sha256.convert(utf8.encode('myPass123$randSalt')).toString();
+      var loggedIn = false;
+      var rebootPosted = false;
+
+      legacyServer.listen((HttpRequest req) async {
+        final body = await utf8.decoder.bind(req).join();
+        final form = Uri.splitQueryString(body);
+        void send(String text) {
+          req.response.statusCode = 200;
+          req.response.write(text);
+          req.response.close();
+        }
+
+        if (req.uri.path == '/') {
+          if (req.method == 'POST') {
+            if (form['Username'] == 'admin' &&
+                form['Password'] == expectedHash &&
+                form['Frm_Logintoken'] == '42') {
+              loggedIn = true;
+              req.response.headers.add('Set-Cookie', 'SID=legacysid; Path=/');
+              send('<html><body>Welcome to ZXHN H168N V3.1</body></html>');
+            } else {
+              send('<html><body>login_error</body></html>');
+            }
+            return;
+          }
+          send(
+            '<html><input id="Frm_Username"/>'
+            '<input name="Frm_Logintoken" value="42"/>'
+            '<input name="Frm_Loginchecktoken" value="$randSalt"/>'
+            '</html>',
+          );
+          return;
+        }
+
+        if (req.uri.path == '/status_wlan_info_t.gch') {
+          send('<html><td>SSID Name</td><td>WE_Home_H168N</td></html>');
+          return;
+        }
+        if (req.uri.path == '/lan_dev_info_t.gch') {
+          send('<html><tr><td>192.168.1.15</td><td>AA:BB:CC:DD:EE:01</td></tr></html>');
+          return;
+        }
+        if (req.uri.path == '/getpage.gch' &&
+            req.uri.queryParameters['nextpage'] == 'manager_dev_conf_t.gch') {
+          if (req.method == 'POST') {
+            if (form['IF_ACTION'] == 'devrestart' &&
+                form['_SESSION_TOKEN'] == 'legacy_tok_77') {
+              rebootPosted = true;
+            }
+            send('<html>Restarting...</html>');
+            return;
+          }
+          send('<script>var _SESSION_TOKEN = "legacy_tok_77";</script>');
+          return;
+        }
+        send('<html>Software Version: V3.1.0T1_EG</html>');
+      });
+
+      final spec = RouterCatalog.byId('zte_h168n_v31')!;
+      final client = UniversalRouterClient(
+        spec: spec,
+        useNativeTransport: false,
+      );
+      addTearDown(client.dispose);
+
+      await client.login(RouterCredentials(
+        host: legacyUrl,
+        username: 'admin',
+        password: 'myPass123',
+      ));
+      expect(loggedIn, isTrue);
+
+      final snap = await client.fetchAll();
+      expect(snap.wifiNetworks.first.ssid, 'WE_Home_H168N');
+      expect(snap.devices.length, 1);
+      expect(snap.devices.first.mac, 'AA:BB:CC:DD:EE:01');
+
+      await client.reboot();
+      expect(rebootPosted, isTrue);
     });
   });
 }

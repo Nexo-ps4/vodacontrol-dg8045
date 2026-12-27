@@ -1494,5 +1494,143 @@ void main() {
         throwsA(isA<RouterException>().having((e) => e.code, 'code', RouterErrorCode.rejected)),
       );
     });
+
+    test('ZTE H1601P V9 CBI qos_basic_m.lua Smart Modes + wlan_basicadconf RF discovery', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final url = 'http://127.0.0.1:${server.port}';
+
+      var qosEnable = '0';
+      var qosDscp = '-1';
+      var qosVlan = '-1';
+      Map<String, String> lastQosPost = {};
+
+      server.listen((req) async {
+        final q = req.uri.queryParameters;
+        final type = q['_type'] ?? '';
+        final tag = q['_tag'] ?? '';
+        final rawBody = await utf8.decoder.bind(req).join();
+        final form = rawBody.isNotEmpty
+            ? Uri.splitQueryString(rawBody)
+            : <String, String>{};
+        void send(String body) {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.text
+            ..write(body);
+          req.response.close();
+        }
+
+        if (type.isEmpty) {
+          send('<html><head><title>H1601P V9</title></head><body><div id="mmHome"></div></body></html>');
+          return;
+        }
+        if (type == 'loginData' && tag == 'login_entry') {
+          if (req.method == 'POST') {
+            req.response.headers.add('Set-Cookie', 'SID=${'d' * 64}; Path=/');
+            send(jsonEncode({'login_need_refresh': true, 'sess_token': 'st_h1601p'}));
+            return;
+          }
+          send(jsonEncode({'lockingTime': 0, 'sess_token': 'st_init', 'loginErrMsg': ''}));
+          return;
+        }
+        if (type == 'loginData' && tag == 'login_token') {
+          send('<ajax_response_xml_root>55443322</ajax_response_xml_root>');
+          return;
+        }
+        if (type == 'menuView') {
+          if (tag == 'wlanBasic') {
+            send('<html><script>var _sessionTmpToken="tok_w"; '
+                'var a="wlan_basiconoff_lua.lua", b="wlan_basicadconf_lua.lua", c="wlan_sssidconf_lua.lua";</script></html>');
+            return;
+          }
+          if (tag == 'statusMgr' || tag == 'qosBasic') {
+            send('<html><script>var _sessionTmpToken="tok_q";</script></html>');
+            return;
+          }
+          send('<html><head><title>404 Not Found</title><script>var t = document.getElementById("tipLayer");</script></head></html>');
+          return;
+        }
+        if (type == 'menuData') {
+          if (tag == 'devmgr_statusmgr_lua.lua') {
+            send('<ajax_response_xml_root><OBJ_DEVINFO_ID><Instance>'
+                '<ParaName>ModelName</ParaName><ParaValue>H1601P V9</ParaValue>'
+                '</Instance></OBJ_DEVINFO_ID></ajax_response_xml_root>');
+            return;
+          }
+          if (tag == 'wlan_basiconoff_lua.lua') {
+            send('<ajax_response_xml_root><OBJ_WLANSETTING_ID><Instance>'
+                '<ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.RD1</ParaValue>'
+                '<ParaName>RadioStatus</ParaName><ParaValue>1</ParaValue>'
+                '</Instance></OBJ_WLANSETTING_ID></ajax_response_xml_root>');
+            return;
+          }
+          if (tag == 'wlan_basicadconf_lua.lua') {
+            send('<ajax_response_xml_root><OBJ_WLANSETTING_ID><Instance>'
+                '<ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.RD1</ParaValue>'
+                '<ParaName>Band</ParaName><ParaValue>2.4GHz</ParaValue>'
+                '<ParaName>AutoChannelEnabled</ParaName><ParaValue>0</ParaValue>'
+                '<ParaName>Channel</ParaName><ParaValue>6</ParaValue>'
+                '<ParaName>TxPower</ParaName><ParaValue>80%</ParaValue>'
+                '</Instance></OBJ_WLANSETTING_ID></ajax_response_xml_root>');
+            return;
+          }
+          if (tag == 'wlan_sssidconf_lua.lua') {
+            send('<ajax_response_xml_root><OBJ_WLANAP_ID><Instance>'
+                '<ParaName>_InstID</ParaName><ParaValue>DEV.WIFI.AP1</ParaValue>'
+                '<ParaName>Enable</ParaName><ParaValue>1</ParaValue>'
+                '<ParaName>ESSID</ParaName><ParaValue>Vodafone_VDSL</ParaValue>'
+                '</Instance></OBJ_WLANAP_ID></ajax_response_xml_root>');
+            return;
+          }
+          if (tag == 'qos_basic_m.lua') {
+            if (req.method == 'POST') {
+              lastQosPost = Map.from(form);
+              qosEnable = form['OBJ_QOSQB_ID.Enable'] ?? qosEnable;
+              qosDscp = form['OBJ_QOSQB_ID.DefaultDSCPMark'] ?? qosDscp;
+              qosVlan = form['OBJ_QOSQB_ID.DefaultVlanprioMark'] ?? qosVlan;
+              send('<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>');
+              return;
+            }
+            send('<ajax_response_xml_root><OBJ_QOSQB_ID><Instance>'
+                '<ParaName>OBJ_QOSQB_ID._OBJ_InstID</ParaName><ParaValue>IGD</ParaValue>'
+                '<ParaName>OBJ_QOSQB_ID.Enable</ParaName><ParaValue>$qosEnable</ParaValue>'
+                '<ParaName>OBJ_QOSQB_ID.DefaultDSCPMark</ParaName><ParaValue>$qosDscp</ParaValue>'
+                '<ParaName>OBJ_QOSQB_ID.DefaultVlanprioMark</ParaName><ParaValue>$qosVlan</ParaValue>'
+                '</Instance></OBJ_QOSQB_ID></ajax_response_xml_root>');
+            return;
+          }
+          send('<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>');
+          return;
+        }
+        send('');
+      });
+
+      final client = ZteH1601pClient(useNativeTransport: false);
+      addTearDown(client.dispose);
+      await client.login(RouterCredentials(host: url, username: 'vodafone', password: 'secret'));
+
+      final snap1 = await client.fetchAll();
+      expect(snap1.wifiNetworks.first.channel, 6);
+      expect(snap1.wifiNetworks.first.powerPct, 80);
+      expect(snap1.qos.supported, isTrue);
+      expect(snap1.qos.enabled, isFalse);
+
+      // Gaming mode should work cleanly via CBI qos_basic_m.lua even when qosType is 404!
+      await client.applyQosPresetMode(QosPresetMode.gaming);
+      expect(lastQosPost['OBJ_QOSQB_ID._OBJ_InstID'], 'IGD');
+      expect(lastQosPost['OBJ_QOSQB_ID.Enable'], '1');
+      expect(lastQosPost['OBJ_QOSQB_ID.DefaultDSCPMark'], '46');
+
+      final snap2 = await client.fetchAll();
+      expect(snap2.qos.enabled, isTrue);
+      expect(snap2.qos.activeMode, QosPresetMode.gaming);
+
+      // Global speed cap should cleanly report unsupported (NOT SessionTimeout)
+      await expectLater(
+        () => client.setGlobalSpeedCap(10),
+        throwsA(isA<RouterException>().having((e) => e.code, 'code', RouterErrorCode.unsupported)),
+      );
+    });
   });
 }

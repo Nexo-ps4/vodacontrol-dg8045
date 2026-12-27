@@ -8,6 +8,24 @@ All notable changes and official releases for **Router Wizard** (formerly VodaCo
 
 ---
 
+## [v3.2.10] — 2026-12-27 — ZTE H1601P V9 Full Control Polish (CBI QoS, Smart Modes, RF Radio, Dynamic WAN/MAC & Idle Re-Auth)
+
+### العربية
+- **إصلاح كامل للتحكم في راوتر Vodafone ZTE ZXHN H1601P V9 (إصدار 2026) بعد نجاح الدخول وقراءة الأجهزة:**
+  - **إصلاح حفظ QoS والأوضاع الذكية (بدون خطأ `SessionTimeout`):** دعم صيغة CBI (`OBJ_QOSQB_ID.*`) في `qos_basic_m.lua` لتشغيل/إيقاف QoS وتطبيق أوضاع **Gaming (DSCP 46)** و**Streaming (DSCP 34)** و**Fair Share** و**Balanced** مباشرة على الراوتر، مع رسالة واضحة إذا حاول المستخدم تحديد سرعة قصوى غير متاحة في صلاحيات الحساب (`qosShaper`/`qosSpeed` غير مفعّلة في السوفتوير).
+  - **إصلاح اكتشاف إعدادات القناة والتردد (`wlan_basicadconf_lua.lua`):** منع `wlan_basiconoff_lua.lua` من أخذ مكان `wlan_basicadconf_lua.lua` حتى تعمل إعدادات التردد والقناة وقوة الإشارة بدقة.
+  - **تجديد الجلسة تلقائياً عند الخمول (`_postMenuData`):** عند انتهاء الجلسة بعد 5 دقائق خمول أثناء حفظ أي إعداد (واي فاي / DNS / QoS / حظر)، يعيد التطبيق تسجيل الدخول تلقائياً ويكمل الحفظ بدون خطأ `SessionTimeout`.
+  - **تطبيع حقول CBI (`OBJ_*.`) واكتشاف تلقائي لتاجات WAN وفلتر الماك (`wlanAdvanced`).**
+
+### English
+- **ZTE ZXHN H1601P V9 (2026) Full Control & QoS Polish:**
+  - **CBI QoS & Smart Modes Support (`qos_basic_m.lua`):** Normalized `OBJ_*.` CBI XML fields in `parseXmlObject`, added CBI-prefixed `OBJ_QOSQB_ID.*` POST support for `setQosEnabled`, and routed **Gaming (DSCP 46 / VLAN 6)**, **Streaming (DSCP 34 / VLAN 4)**, **Fair Share**, and **Balanced** Smart Modes through hardware DSCP/VLAN marking when `qosType`/`qosShaper`/`qosSpeed` return 404.
+  - **Fixed `wlan_basicadconf_lua.lua` RF Discovery:** Prevented `wlan_basiconoff_lua.lua` from shadowing `wlan_basicadconf_lua.lua` for channel/bandwidth/tx-power configuration.
+  - **Idle-Session Auto-Reauth on POST:** Automatically re-authenticates and retries when an idle session causes a `menuView` 404 during settings saves, while cleanly surfacing `RouterErrorCode.unsupported` for genuinely unsupported firmware views.
+  - **Dynamic WAN & WLAN MAC Filter Tag Discovery:** Reads advertised `.lua` data tags from `dslWanStatus`, `ethWanStatus`, and `wlanAdvanced`.
+
+---
+
 ## [v3.2.9] — 2026-12-26 — ZTE H1601P Post-Login Gate Handling (`login_preempt` / `login_changepwd`) & X-Ray Diagnostics
 
 ### العربية

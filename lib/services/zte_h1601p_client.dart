@@ -57,6 +57,9 @@ class ZteH1601pClient implements RouterClient {
   String _wlanRfTag = 'wlan_wlanbasicadconf_lua.lua';
   String _dhcpView = 'lanMgrIpv4';
   String _dhcpTag = 'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua';
+  String _wanStatusTag = 'wan_internetstatus_lua.lua';
+  String _wlanMacRuleTag = 'wlan_macfilterrule_lua.lua';
+  String _wlanMacAclTag = 'wlan_macfilteraclpolicy_lua.lua';
 
   ZteH1601pClient({
     this.timeout = const Duration(seconds: 9),
@@ -113,7 +116,24 @@ class ZteH1601pClient implements RouterClient {
     );
     final block = blockRe.firstMatch(xml);
     if (block == null) return const [];
-    return parseXmlInstances(block.group(1)!);
+    final raw = parseXmlInstances(block.group(1)!);
+    final prefix = '$objectTag.';
+    for (final m in raw) {
+      final extra = <String, String>{};
+      for (final entry in m.entries) {
+        if (entry.key.startsWith(prefix)) {
+          final shortKey = entry.key.substring(prefix.length);
+          extra.putIfAbsent(shortKey, () => entry.value);
+          if (shortKey == '_OBJ_InstID') {
+            extra.putIfAbsent('_InstID', () => entry.value);
+          }
+        } else if (entry.key == '_OBJ_InstID') {
+          extra.putIfAbsent('_InstID', () => entry.value);
+        }
+      }
+      if (extra.isNotEmpty) m.addAll(extra);
+    }
+    return raw;
   }
 
   /// Parses `<Instance>` blocks from an XML fragment into maps.
@@ -1609,13 +1629,18 @@ class ZteH1601pClient implements RouterClient {
 
         final hasOnOff = xml.contains('OBJ_WLANCONFIGDRV_ID') ||
             xml.contains('OBJ_WLANRADIO_ID') ||
-            xml.contains('<ParaName>RadioStatus</ParaName>');
+            xml.contains('<ParaName>RadioStatus</ParaName>') ||
+            (lowTag.contains('onoff') && xml.contains('OBJ_WLAN'));
         final hasSsid = xml.contains('OBJ_WLANAP_ID') ||
             xml.contains('OBJ_WLANPSK_ID') ||
             xml.contains('<ParaName>ESSID</ParaName>');
-        final hasRf = xml.contains('OBJ_WLANSETTING_ID') ||
-            xml.contains('<ParaName>AutoChannelEnabled</ParaName>') ||
-            xml.contains('<ParaName>TxPower</ParaName>');
+        final isDedicatedRfTag = lowTag.contains('basicadconf') ||
+            lowTag.contains('adconf');
+        final hasRf = xml.contains('<ParaName>AutoChannelEnabled</ParaName>') ||
+            xml.contains('<ParaName>TxPower</ParaName>') ||
+            xml.contains('<ParaName>BandWidth</ParaName>') ||
+            xml.contains('<ParaName>Channel</ParaName>') ||
+            (xml.contains('OBJ_WLANSETTING_ID') && !lowTag.contains('onoff'));
 
         if (hasOnOff && onoffXml == null) {
           onoffXml = xml;
@@ -1628,7 +1653,7 @@ class ZteH1601pClient implements RouterClient {
           _wlanSsidView = viewTag;
           _wlanSsidTag = tag;
         }
-        if (hasRf && rfXml == null) {
+        if (hasRf && (rfXml == null || isDedicatedRfTag)) {
           rfXml = xml;
           _wlanRfView = viewTag;
           _wlanRfTag = tag;
@@ -1922,10 +1947,23 @@ class ZteH1601pClient implements RouterClient {
     bool retry = true,
     bool forceCheckHeader = false,
     bool plainSha256Check = false,
+    bool allowDirectOn404 = false,
     String? overrideToken,
   }) async {
-    final viewHtml = await _primeView(viewTag);
-    if (isSessionTimeout(viewHtml) && retry) {
+    if (_missingViews.contains(viewTag) && !allowDirectOn404) {
+      throw RouterException(
+        code: RouterErrorCode.unsupported,
+        messageEn:
+            'This setting ($viewTag) is not supported by your ZTE router firmware or current user account.',
+        messageAr:
+            'هذا الإعداد غير متاح في سوفتوير راوتر ZTE الحالي أو صلاحيات حساب الدخول.',
+      );
+    }
+
+    final viewHtml = await _primeView(viewTag, recordMissing: !retry);
+    final viewFailed = isSessionTimeout(viewHtml) ||
+        (isViewNotFound(viewHtml) && !allowDirectOn404);
+    if (viewFailed && retry) {
       await _reauthenticate();
       return await _postMenuData(
         viewTag,
@@ -1935,6 +1973,17 @@ class ZteH1601pClient implements RouterClient {
         retry: false,
         forceCheckHeader: forceCheckHeader,
         plainSha256Check: plainSha256Check,
+        allowDirectOn404: allowDirectOn404,
+      );
+    }
+    if (isViewNotFound(viewHtml) && !allowDirectOn404) {
+      _missingViews.add(viewTag);
+      throw RouterException(
+        code: RouterErrorCode.unsupported,
+        messageEn:
+            'This setting ($viewTag) is not supported by your ZTE router firmware or current user account.',
+        messageAr:
+            'هذا الإعداد غير متاح في سوفتوير راوتر ZTE الحالي أو صلاحيات حساب الدخول.',
       );
     }
 
@@ -2121,22 +2170,58 @@ class ZteH1601pClient implements RouterClient {
     );
     final dsl = _parseDslStats(dslXml ?? '');
 
-    // 3. WAN Internet Status (try DSL uplink=1 then Ethernet uplink=2)
+    // 3. WAN Internet Status (try DSL uplink=1, advertised view tags, then Ethernet uplink=2)
     String? wanXml = await _safeGet(
       'dslWanStatus',
-      'wan_internetstatus_lua.lua',
+      _wanStatusTag,
       extraQuery: '&TypeUplink=1&pageType=1',
       allowDirectOn404: true,
     );
     _lastWanUplink = '1';
-    if (wanXml == null || !wanXml.contains('ID_WAN_COMFIG')) {
+    if (wanXml == null ||
+        (!wanXml.contains('ID_WAN_COMFIG') && !wanXml.contains('IPAddress'))) {
+      final dslAdv = (_viewDataTags['dslWanStatus'] ?? const [])
+          .where((t) =>
+              t.toLowerCase().contains('wan') &&
+              t != _wanStatusTag &&
+              !t.toLowerCase().contains('dsl_interface'))
+          .toList();
+      for (final tag in dslAdv) {
+        final cand = await _fetchDirectData('$tag&TypeUplink=1&pageType=1') ??
+            await _fetchDirectData(tag);
+        if (cand != null &&
+            (cand.contains('ID_WAN_COMFIG') || cand.contains('IPAddress'))) {
+          wanXml = cand;
+          _wanStatusTag = tag;
+          break;
+        }
+      }
+    }
+    if (wanXml == null ||
+        (!wanXml.contains('ID_WAN_COMFIG') && !wanXml.contains('IPAddress'))) {
       wanXml = await _safeGet(
         'ethWanStatus',
-        'wan_internetstatus_lua.lua',
+        _wanStatusTag,
         extraQuery: '&TypeUplink=2&pageType=1',
         allowDirectOn404: true,
       );
       _lastWanUplink = '2';
+      if (wanXml == null ||
+          (!wanXml.contains('ID_WAN_COMFIG') && !wanXml.contains('IPAddress'))) {
+        final ethAdv = (_viewDataTags['ethWanStatus'] ?? const [])
+            .where((t) => t.toLowerCase().contains('wan') && t != _wanStatusTag)
+            .toList();
+        for (final tag in ethAdv) {
+          final cand = await _fetchDirectData('$tag&TypeUplink=2&pageType=1') ??
+              await _fetchDirectData(tag);
+          if (cand != null &&
+              (cand.contains('ID_WAN_COMFIG') || cand.contains('IPAddress'))) {
+            wanXml = cand;
+            _wanStatusTag = tag;
+            break;
+          }
+        }
+      }
     }
     final wan = _parseWanInfo(wanXml ?? '');
 
@@ -2165,8 +2250,23 @@ class ZteH1601pClient implements RouterClient {
         await _safeGet('parentCtrl', 'firewall_parentctrl_lua.lua');
     final urlFilterXml =
         await _safeGet('urlFilter', 'firewall_urlfilter_m.lua');
-    final macRuleXml =
-        await _safeGet('wlanAdvanced', 'wlan_macfilterrule_lua.lua');
+    String? macRuleXml = await _safeGet('wlanAdvanced', _wlanMacRuleTag);
+    if (macRuleXml == null || macRuleXml.isEmpty || isSessionTimeout(macRuleXml)) {
+      final advTags = _viewDataTags['wlanAdvanced'] ?? const [];
+      for (final tag in advTags) {
+        final l = tag.toLowerCase();
+        if (l.contains('aclpolicy') || l.contains('filterpolicy')) {
+          _wlanMacAclTag = tag;
+        } else if (l.contains('macfilter') || l.contains('acl')) {
+          final cand = await _fetchDirectData(tag);
+          if (cand != null && cand.isNotEmpty && !isSessionTimeout(cand)) {
+            macRuleXml = cand;
+            _wlanMacRuleTag = tag;
+            break;
+          }
+        }
+      }
+    }
     final accessState = _parseAccessState(parentXml ?? '', macRuleXml ?? '');
     final parentalControls =
         _parseParentalControls(parentXml ?? '', urlFilterXml ?? '');
@@ -3155,12 +3255,12 @@ class ZteH1601pClient implements RouterClient {
       }
       // Also remove any WLAN MAC Filter rules for this MAC
       final macXml =
-          await _safeGet('wlanAdvanced', 'wlan_macfilterrule_lua.lua');
+          await _safeGet('wlanAdvanced', _wlanMacRuleTag);
       for (final m in parseXmlObject(macXml ?? '', 'OBJ_WLANMACFILTER_ID')) {
         if (normalizeMac(m['MACAddress'] ?? '') == normMac) {
           final id = m['_InstID'] ?? '';
           if (id.isNotEmpty) {
-            await _postMenuData('wlanAdvanced', 'wlan_macfilterrule_lua.lua', [
+            await _postMenuData('wlanAdvanced', _wlanMacRuleTag, [
               const MapEntry('IF_ACTION', 'Delete'),
               MapEntry('_InstID', id),
             ]);
@@ -3190,7 +3290,7 @@ class ZteH1601pClient implements RouterClient {
     } catch (_) {
       // Fallback to WLAN MAC Filter Blacklist on primary SSID
       final primarySsid = _lastSsids.firstOrNull?.apId ?? 'DEV.WIFI.AP1';
-      await _postMenuData('wlanAdvanced', 'wlan_macfilterrule_lua.lua', [
+      await _postMenuData('wlanAdvanced', _wlanMacRuleTag, [
         const MapEntry('IF_ACTION', 'Apply'),
         const MapEntry('_InstID', '-1'),
         MapEntry('MACAddress', normMac),
@@ -3236,12 +3336,12 @@ class ZteH1601pClient implements RouterClient {
 
     // 1. Remove any existing per-SSID MAC filter rules for this MAC first
     final macRuleXml =
-        await _safeGet('wlanAdvanced', 'wlan_macfilterrule_lua.lua');
+        await _safeGet('wlanAdvanced', _wlanMacRuleTag);
     for (final m in parseXmlObject(macRuleXml ?? '', 'OBJ_WLANMACFILTER_ID')) {
       if (normalizeMac(m['MACAddress'] ?? '') == normMac) {
         final id = m['_InstID'] ?? '';
         if (id.isNotEmpty) {
-          await _postMenuData('wlanAdvanced', 'wlan_macfilterrule_lua.lua', [
+          await _postMenuData('wlanAdvanced', _wlanMacRuleTag, [
             const MapEntry('IF_ACTION', 'Delete'),
             MapEntry('_InstID', id),
           ]);
@@ -3268,7 +3368,7 @@ class ZteH1601pClient implements RouterClient {
 
     // 2. Ensure ACLPolicy = Ban on the banned band's SSIDs (preserving others)
     final policyXml =
-        await _safeGet('wlanAdvanced', 'wlan_macfilteraclpolicy_lua.lua');
+        await _safeGet('wlanAdvanced', _wlanMacAclTag);
     final policyInstances = parseXmlInstances(policyXml ?? '')
         .where((m) => (m['_InstID'] ?? '').isNotEmpty && m.containsKey('ACLPolicy'))
         .toList();
@@ -3302,7 +3402,7 @@ class ZteH1601pClient implements RouterClient {
       if (needsUpdate) {
         await _postMenuData(
           'wlanAdvanced',
-          'wlan_macfilteraclpolicy_lua.lua',
+          _wlanMacAclTag,
           fields,
         );
       }
@@ -3315,7 +3415,7 @@ class ZteH1601pClient implements RouterClient {
         : 'Lock5G_$suffix';
 
     for (final ssidId in bannedIds) {
-      await _postMenuData('wlanAdvanced', 'wlan_macfilterrule_lua.lua', [
+      await _postMenuData('wlanAdvanced', _wlanMacRuleTag, [
         const MapEntry('IF_ACTION', 'Apply'),
         const MapEntry('_InstID', '-1'),
         MapEntry('MACAddress', normMac),
@@ -3411,7 +3511,7 @@ class ZteH1601pClient implements RouterClient {
 
     await _postMenuData(
       viewTag,
-      'wan_internetstatus_lua.lua',
+      _wanStatusTag,
       [
         const MapEntry('IF_ACTION', 'Disconnect'),
         MapEntry('_InstID', instId),
@@ -3421,7 +3521,7 @@ class ZteH1601pClient implements RouterClient {
     await Future<void>.delayed(const Duration(seconds: 2));
     await _postMenuData(
       viewTag,
-      'wan_internetstatus_lua.lua',
+      _wanStatusTag,
       [
         const MapEntry('IF_ACTION', 'Connect'),
         MapEntry('_InstID', instId),
@@ -3596,6 +3696,7 @@ class ZteH1601pClient implements RouterClient {
           MapEntry('Btn_restart', ''),
         ],
         allowDisconnect: true,
+        allowDirectOn404: true,
       );
     } on RouterException catch (e) {
       if (e.code != RouterErrorCode.rejected) rethrow;
@@ -3608,6 +3709,7 @@ class ZteH1601pClient implements RouterClient {
           MapEntry('Btn_restart', ''),
         ],
         allowDisconnect: true,
+        allowDirectOn404: true,
       );
     }
     _loggedIn = false;
@@ -3735,6 +3837,19 @@ class ZteH1601pClient implements RouterClient {
       );
     }
 
+    // If firmware only exposes Basic QoS (`qos_basic_m.lua`) without `qosType`,
+    // infer active Smart Mode from DefaultDSCPMark when QoS is enabled.
+    if (activeMode == QosPresetMode.balanced && enabled && basicList.isNotEmpty) {
+      final dscp = (basicList.first['DefaultDSCPMark'] ?? '').trim();
+      if (dscp == '46') {
+        activeMode = QosPresetMode.gaming;
+      } else if (dscp == '34') {
+        activeMode = QosPresetMode.streaming;
+      } else if (dscp == '0') {
+        activeMode = QosPresetMode.fairShare;
+      }
+    }
+
     String scheduler = 'SP';
     if (queueList.isNotEmpty) {
       final alg = (queueList.first['SchedulerAlgorithm'] ?? '').trim();
@@ -3752,13 +3867,40 @@ class ZteH1601pClient implements RouterClient {
     );
   }
 
-  @override
-  Future<void> setQosEnabled(bool enabled) async {
+  Future<void> _saveQosBasic({
+    required bool enabled,
+    String? defaultDscpMark,
+    String? defaultVlanPrioMark,
+  }) async {
     final existingXml = await _safeGet('qosBasic', 'qos_basic_m.lua');
     final existing =
         parseXmlObject(existingXml ?? '', 'OBJ_QOSQB_ID').firstOrNull ??
             const {};
+    final useCbiPrefix =
+        existing.keys.any((k) => k.startsWith('OBJ_QOSQB_ID.'));
     final instId = existing['_InstID'] ?? 'IGD';
+    final dscp = defaultDscpMark ?? existing['DefaultDSCPMark'] ?? '';
+    final vlan = defaultVlanPrioMark ?? existing['DefaultVlanprioMark'] ?? '';
+
+    if (useCbiPrefix) {
+      await _postMenuData('qosBasic', 'qos_basic_m.lua', [
+        const MapEntry('IF_ACTION', 'Apply'),
+        MapEntry('OBJ_QOSQB_ID._OBJ_InstID', instId),
+        MapEntry('OBJ_QOSQB_ID.Enable', enabled ? '1' : '0'),
+        MapEntry(
+          'OBJ_QOSQB_ID.DefaultTrafficClass',
+          existing['DefaultTrafficClass'] ?? '',
+        ),
+        MapEntry(
+          'OBJ_QOSQB_ID.DefaultPolicer',
+          existing['DefaultPolicer'] ?? '',
+        ),
+        if (dscp.isNotEmpty) MapEntry('OBJ_QOSQB_ID.DefaultDSCPMark', dscp),
+        if (vlan.isNotEmpty) MapEntry('OBJ_QOSQB_ID.DefaultVlanprioMark', vlan),
+      ]);
+      return;
+    }
+
     await _postMenuData('qosBasic', 'qos_basic_m.lua', [
       const MapEntry('IF_ACTION', 'Apply'),
       MapEntry('_InstID', instId),
@@ -3767,16 +3909,37 @@ class ZteH1601pClient implements RouterClient {
         MapEntry('DefaultTrafficClass', existing['DefaultTrafficClass']!),
       if ((existing['DefaultPolicer'] ?? '').isNotEmpty)
         MapEntry('DefaultPolicer', existing['DefaultPolicer']!),
-      if ((existing['DefaultDSCPMark'] ?? '').isNotEmpty)
-        MapEntry('DefaultDSCPMark', existing['DefaultDSCPMark']!),
-      if ((existing['DefaultVlanprioMark'] ?? '').isNotEmpty)
-        MapEntry('DefaultVlanprioMark', existing['DefaultVlanprioMark']!),
+      if (dscp.isNotEmpty) MapEntry('DefaultDSCPMark', dscp),
+      if (vlan.isNotEmpty) MapEntry('DefaultVlanprioMark', vlan),
     ]);
   }
 
   @override
+  Future<void> setQosEnabled(bool enabled) async {
+    await _saveQosBasic(enabled: enabled);
+  }
+
+  @override
   Future<void> setGlobalSpeedCap(double? maxMbps) async {
+    if (_missingViews.contains('qosShaper')) {
+      throw const RouterException(
+        code: RouterErrorCode.unsupported,
+        messageEn:
+            'Global WAN speed cap is not exposed by this ZTE router firmware/account (Basic QoS & Smart Modes are supported).',
+        messageAr:
+            'تحديد السرعة القصوى للشبكة بالكامل غير متاح في صلاحيات حساب هذا الراوتر (يدعم تشغيل QoS والأوضاع الذكية فقط).',
+      );
+    }
     final shaperXml = await _safeGet('qosShaper', 'qos_shaper_lua.lua');
+    if (_missingViews.contains('qosShaper')) {
+      throw const RouterException(
+        code: RouterErrorCode.unsupported,
+        messageEn:
+            'Global WAN speed cap is not exposed by this ZTE router firmware/account (Basic QoS & Smart Modes are supported).',
+        messageAr:
+            'تحديد السرعة القصوى للشبكة بالكامل غير متاح في صلاحيات حساب هذا الراوتر (يدعم تشغيل QoS والأوضاع الذكية فقط).',
+      );
+    }
     final shapers = parseXmlObject(shaperXml ?? '', 'OBJ_QOSSHAPER_CONF_ID');
     final existing = shapers
         .where((s) =>
@@ -3904,6 +4067,18 @@ class ZteH1601pClient implements RouterClient {
     required DevicePriority priority,
     String? hostname,
   }) async {
+    if (_missingViews.contains('qosType') ||
+        ((downloadMbps != null || uploadMbps != null) &&
+            _missingViews.contains('qosSpeed'))) {
+      throw const RouterException(
+        code: RouterErrorCode.unsupported,
+        messageEn:
+            'Per-device speed limits and priority rules are not exposed by this ZTE router firmware/account (Basic QoS & Smart Modes are supported).',
+        messageAr:
+            'تحديد السرعة والأولوية لكل جهاز غير متاح في صلاحيات حساب هذا الراوتر (يدعم تشغيل QoS والأوضاع الذكية فقط).',
+      );
+    }
+
     final norm = normalizeMac(mac);
     final hex = norm.replaceAll(':', '');
     final dl = (downloadMbps != null && downloadMbps > 0) ? downloadMbps : null;
@@ -3997,6 +4172,42 @@ class ZteH1601pClient implements RouterClient {
     double? totalLineMbps,
     List<String> onlineDeviceMacs = const [],
   }) async {
+    // On ZTE firmware that only exposes `qosBasic` (`qos_basic_m.lua`) and returns
+    // 404 for `qosType`/`qosSpeed`/`qosShaper` (e.g. Vodafone ZTE H1601P V9),
+    // apply the Smart Mode directly via hardware DSCP + VLAN priority marking!
+    if (_missingViews.contains('qosType')) {
+      switch (mode) {
+        case QosPresetMode.gaming:
+          await _saveQosBasic(
+            enabled: true,
+            defaultDscpMark: '46',
+            defaultVlanPrioMark: '6',
+          );
+          return;
+        case QosPresetMode.streaming:
+          await _saveQosBasic(
+            enabled: true,
+            defaultDscpMark: '34',
+            defaultVlanPrioMark: '4',
+          );
+          return;
+        case QosPresetMode.fairShare:
+          await _saveQosBasic(
+            enabled: true,
+            defaultDscpMark: '0',
+            defaultVlanPrioMark: '0',
+          );
+          return;
+        case QosPresetMode.balanced:
+          await _saveQosBasic(
+            enabled: false,
+            defaultDscpMark: '-1',
+            defaultVlanPrioMark: '-1',
+          );
+          return;
+      }
+    }
+
     // Clear previous preset mode markers
     await _deleteZteClassRulesByPrefix('VC_MODE_');
 

@@ -15,11 +15,11 @@ void main() {
     await tester.pumpWidget(VodaControlApp(controller: controller));
     await tester.pumpAndSettle();
 
-    // Verify Arabic login screen & Router Wizard branding + 62-router selector
+    // Verify Arabic login screen & Router Wizard branding + 63-router selector
     expect(find.text('Router Wizard'), findsOneWidget);
     expect(find.text('اتصال بالراوتر'), findsOneWidget);
     expect(find.text('ZTE H1601P • DG8045'), findsNothing);
-    expect(find.text('62'), findsOneWidget);
+    expect(find.text('63'), findsOneWidget);
 
     // Open About screen and verify developer details
     await tester.tap(find.text('حول'));

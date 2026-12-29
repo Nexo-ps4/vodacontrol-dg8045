@@ -1,10 +1,26 @@
 # سجل التحديثات / Changelog — Router Wizard
 
-جميع التغييرات والتحديثات الرسمية لتطبيق **Router Wizard** (سابقاً VodaControl) — التحكم الذكي في **62 موديل راوتر** من **12 شركة عالمية**.  
-All notable changes and official releases for **Router Wizard** (formerly VodaControl) — smart control for **62 router models** across **12 brands**.
+جميع التغييرات والتحديثات الرسمية لتطبيق **Router Wizard** (سابقاً VodaControl) — التحكم الذكي في **63 موديل راوتر** من **12 شركة عالمية**.  
+All notable changes and official releases for **Router Wizard** (formerly VodaControl) — smart control for **63 router models** across **12 brands**.
 
 > **روابط سريعة / Quick Links:**  
 > [صفحة الإصدارات / Releases](https://github.com/Nexo-ps4/vodacontrol-dg8045/releases) · [تحميل RouterWizard APK (arm64)](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/RouterWizard-arm64.apk) · [تحميل RouterWizard APK (arm32)](https://github.com/Nexo-ps4/vodacontrol-dg8045/raw/main/apk/RouterWizard-arm32.apk)
+
+---
+
+## [v3.3.0] — 2026-12-27 — TP-Link Archer AX72 Full Native Driver (63 Models)
+
+### العربية
+- **إضافة دعم أصلي كامل لراوتر TP-Link Archer AX72 (Wi-Fi 6 Dual-Band AX5400) — ليصل إجمالي الراوترات المدعومة إلى 63 موديلاً:**
+  - **محرك اتصال أصلي (`TpLinkArcherClient`) لبروتوكول LuCI (`stok`):** يدعم جميع إصدارات التشفير لراوتر Archer AX72 تلقائياً (**AX72 Nested RSA-OAEP + SHA-256 + AES-128-CBC**، و**SG / CE RED HMAC-SHA256**، وإصدار **GDPR HTTPS 1.4.5+**، و**Classic LuCI**).
+  - **اكتشاف تلقائي فوري:** يتعرف التطبيق على راوتر TP-Link Archer AX72 تلقائياً حتى في وضع «اكتشاف تلقائي»، كما يضبط العنوان الافتراضي (`192.168.0.1`) عند اختياره من القائمة.
+  - **تحكم شامل:** قراءة حالة الراوتر والـ WAN وذاكرة النظام، قائمة الأجهزة المتصلة (سلكي + 2.4G + 5G + ضيف) مع سرعة السحب الحية، تعديل شبكات الواي فاي 2.4G و5G (الاسم، كلمة السر، الإخفاء، القناة، عرض القناة، قوة الإشارة، تشغيل/إيقاف)، حظر وفك حظر الأجهزة (Access Control Blacklist)، تعديل الـ DNS، وإعادة التشغيل.
+
+### English
+- **Added Full Native Driver for TP-Link Archer AX72 (Wi-Fi 6 AX5400 Dual-Band) — Total 63 Supported Routers:**
+  - **Native `TpLinkArcherClient` LuCI (`stok`) Driver:** Automatically negotiates all Archer AX72 firmware crypto variants (**AX72 Nested RSA-OAEP + SHA-256 + AES-128-CBC**, **SG CLS L1 / EU CE RED HMAC-SHA256**, **GDPR HTTPS 1.4.5+ Plain-Form**, and **Classic LuCI**) backed by Android `javax.crypto` helpers in `MainActivity.kt`.
+  - **Automatic Discovery:** `AutoRouterClient` probes TP-Link Archer LuCI concurrently in Auto mode and pre-fills default gateway `192.168.0.1` when selected from the catalog.
+  - **Full Control:** Firmware/WAN/memory status, wired + 2.4G + 5G + guest clients with live speeds (`game_accelerator`), dual-band 2.4G/5G Wi-Fi SSID/password/channel/width/power/toggle, Access Control MAC block/unblock, DHCP DNS configuration, PPPoE reconnect, and reboot.
 
 ---
 

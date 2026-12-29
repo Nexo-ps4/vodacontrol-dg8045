@@ -76,6 +76,7 @@ class _LoginScreenState extends State<LoginScreen> {
       setState(() {
         if (_hostCtrl.text.trim().isEmpty ||
             _hostCtrl.text.trim() == '192.168.1.1' ||
+            _hostCtrl.text.trim() == '192.168.0.1' ||
             _hostCtrl.text.trim() == '192.168.100.1') {
           _hostCtrl.text = spec.defaultIp;
         }
@@ -367,8 +368,8 @@ class _LoginScreenState extends State<LoginScreen> {
                                           c.selectedModelSpec != null
                                               ? '${c.selectedModelSpec!.brand} • ${c.selectedModelSpec!.defaultIp}'
                                               : s.t(
-                                                  'اضغط للاختيار من 62 راوتر (12 شركة)',
-                                                  'Tap to choose from 62 routers (12 brands)',
+                                                  'اضغط للاختيار من 63 راوتر (12 شركة)',
+                                                  'Tap to choose from 63 routers (12 brands)',
                                                 ),
                                           style: TextStyle(
                                             fontSize: 11.5,

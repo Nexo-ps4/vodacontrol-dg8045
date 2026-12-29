@@ -10,9 +10,9 @@ class AppStrings {
   // Brand & Login
   String get appTitle => 'Router Wizard';
   String get appSubtitle => t(
-      'تحكم ذكي وشامل في أكثر من 62 راوتر (ZTE · Huawei · Zyxel · TP-Link · D-Link · Nokia والمزيد)',
-      'Smart Control for 62+ Routers (ZTE · Huawei · Zyxel · TP-Link · D-Link · Nokia & more)');
-  String get routerModelLabel => t('موديل الراوتر (62 موديل)', 'Router Model (62 Models)');
+      'تحكم ذكي وشامل في أكثر من 63 راوتر (ZTE · Huawei · Zyxel · TP-Link · D-Link · Nokia والمزيد)',
+      'Smart Control for 63+ Routers (ZTE · Huawei · Zyxel · TP-Link · D-Link · Nokia & more)');
+  String get routerModelLabel => t('موديل الراوتر (63 موديل)', 'Router Model (63 Models)');
   String get routerModelAuto => t('اكتشاف تلقائي', 'Auto Detect');
   String get pickRouterTitle => t('اختر موديل الراوتر', 'Select Router Model');
   String get searchRouterHint => t('ابحث بالاسم أو الموديل (مثال: H188A, HG630, VMG...)', 'Search brand or model (e.g. H188A, HG630, VMG...)');

@@ -2,14 +2,17 @@ import '../models/router_catalog.dart';
 import '../models/router_models.dart';
 import 'dg8045_client.dart';
 import 'router_client.dart';
+import 'tplink_archer_client.dart';
 import 'universal_router_client.dart';
 import 'zte_h1601p_client.dart';
 
-/// Unified Router Wizard client supporting all 62 routers in [RouterCatalog]:
+/// Unified Router Wizard client supporting all 63 routers in [RouterCatalog]:
 /// - **ZTE V9+ Lua/XML** (`ZteH1601pClient`)
 /// - **Huawei ATP JSON/SCRAM** (`Dg8045Client`)
-/// - **Zyxel / TP-Link / D-Link / Nokia / FiberHome / Huawei ONT / ZTE Legacy /
-///   Tianyi / Greenpacket / Thomson / Technicolor / BeWan** (`UniversalRouterClient`)
+/// - **TP-Link Archer AX LuCI (`stok`)** (`TpLinkArcherClient`)
+/// - **Zyxel / TP-Link Legacy / D-Link / Nokia / FiberHome / Huawei ONT /
+///   ZTE Legacy / Tianyi / Greenpacket / Thomson / Technicolor / BeWan**
+///   (`UniversalRouterClient`)
 class AutoRouterClient implements RouterClient {
   final bool? useNativeTransport;
   RouterClient? _delegate;
@@ -64,6 +67,15 @@ class AutoRouterClient implements RouterClient {
         await client.login(credentials);
         return;
       }
+      if (spec.family == RouterProtocolFamily.tpLinkArcherLuci) {
+        final client = TpLinkArcherClient(
+          spec: spec,
+          useNativeTransport: useNativeTransport,
+        );
+        _delegate = client;
+        await client.login(credentials);
+        return;
+      }
       if (spec.family == RouterProtocolFamily.zteLegacyWeb) {
         // Some H168N V3.1 / F660 revisions support ZTE Lua V9+; check quickly
         final probe = await ZteH1601pClient.probeHost(
@@ -92,22 +104,48 @@ class AutoRouterClient implements RouterClient {
     RouterModel target = credentials.routerModel;
     String? detectedBaseUrl;
     if (target == RouterModel.auto) {
-      final probe = await ZteH1601pClient.probeHost(
-        credentials.cleanHost,
-        useNativeTransport: useNativeTransport,
-      );
-      detectedBaseUrl = probe.baseUrl;
-      if (probe.isZte) {
+      // Probe ZTE Lua/XML and TP-Link Archer LuCI concurrently in Auto mode
+      final results = await Future.wait([
+        ZteH1601pClient.probeHost(
+          credentials.cleanHost,
+          useNativeTransport: useNativeTransport,
+        ),
+        TpLinkArcherClient.probeHost(
+          credentials.cleanHost,
+          useNativeTransport: useNativeTransport,
+        ),
+      ]);
+      final zteProbe = results[0] as ({bool isZte, String? baseUrl});
+      final tpProbe = results[1] as ({bool isTpLinkLuci, String? baseUrl});
+
+      if (tpProbe.isTpLinkLuci) {
+        _logProbe(
+          'Auto-detected TP-Link Archer LuCI gateway (${tpProbe.baseUrl ?? credentials.cleanHost})',
+          path: tpProbe.baseUrl ?? credentials.cleanHost,
+        );
+        final tpSpec = RouterCatalog.byId('tplink_archer_ax72')!;
+        final client = TpLinkArcherClient(
+          spec: tpSpec,
+          useNativeTransport: useNativeTransport,
+          preferredBaseUrl: tpProbe.baseUrl,
+        );
+        _delegate = client;
+        await client.login(credentials);
+        return;
+      }
+
+      detectedBaseUrl = zteProbe.baseUrl;
+      if (zteProbe.isZte) {
         target = RouterModel.zteH1601p;
         _logProbe(
-          'Auto-detected ZTE Lua/XML gateway (${probe.baseUrl ?? credentials.cleanHost})',
-          path: probe.baseUrl ?? credentials.cleanHost,
+          'Auto-detected ZTE Lua/XML gateway (${zteProbe.baseUrl ?? credentials.cleanHost})',
+          path: zteProbe.baseUrl ?? credentials.cleanHost,
         );
       } else {
         target = RouterModel.huaweiDg8045;
         _logProbe(
-          'Auto-detected Huawei ATP gateway (${probe.baseUrl ?? credentials.cleanHost})',
-          path: probe.baseUrl ?? credentials.cleanHost,
+          'Auto-detected Huawei ATP gateway (${zteProbe.baseUrl ?? credentials.cleanHost})',
+          path: zteProbe.baseUrl ?? credentials.cleanHost,
         );
       }
     } else {

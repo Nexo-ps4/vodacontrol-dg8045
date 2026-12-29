@@ -6,6 +6,7 @@ enum RouterProtocolFamily {
   huaweiAtp,         // Huawei ATP JSON/SCRAM (DG8045, HG630 V2, HG633, HG658 V2, HG531/532, DN8245V, DG8245X6)
   huaweiOnt,         // Huawei EchoLife GPON/ONT & legacy HG520/HG530
   zyxelWeb,          // Zyxel DAL JSON / Web (VMG3625-T20A/T50B, DX3301-T0, P-660HNU-T1)
+  tpLinkArcherLuci,  // TP-Link Archer AX LuCI stok (Archer AX72)
   tpLinkWeb,         // TP-Link TD-W / VN020-F3 CGI & Basic/Form Web
   dlinkWeb,          // D-Link DSL-224/245GE/2640U/2730U/2740U/2750U/2790U / Etisalat 4Q2T
   nokiaOnt,          // Nokia G-140W-C / G-240W-C / G-1425G ONT
@@ -38,7 +39,8 @@ class RouterModelSpec {
 
   bool get isNativeFullDriver =>
       family == RouterProtocolFamily.zteLuaV9 ||
-      family == RouterProtocolFamily.huaweiAtp;
+      family == RouterProtocolFamily.huaweiAtp ||
+      family == RouterProtocolFamily.tpLinkArcherLuci;
 }
 
 class RouterCatalog {
@@ -354,7 +356,16 @@ class RouterCatalog {
       has5Ghz: true,
     ),
 
-    // ────────── TP-Link (6 models) ──────────
+    // ────────── TP-Link (7 models) ──────────
+    RouterModelSpec(
+      id: 'tplink_archer_ax72',
+      brand: 'TP-Link',
+      modelName: 'Archer AX72',
+      family: RouterProtocolFamily.tpLinkArcherLuci,
+      defaultIp: '192.168.0.1',
+      defaultUsernames: ['admin'],
+      has5Ghz: true,
+    ),
     RouterModelSpec(
       id: 'tplink_td_w8901n',
       brand: 'TP-Link',

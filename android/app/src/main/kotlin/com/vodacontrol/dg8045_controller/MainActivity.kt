@@ -26,6 +26,7 @@ import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.math.BigInteger
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.Socket
@@ -34,6 +35,7 @@ import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.security.spec.RSAPublicKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -136,6 +138,40 @@ class MainActivity : FlutterActivity() {
                         val pem = call.argument<String>("rsaPubKeyPem")
                         try {
                             result.success(zteRsaEncrypt(plaintext, pem))
+                        } catch (t: Throwable) {
+                            result.error("CRYPTO_ERROR", t.message ?: t.toString(), null)
+                        }
+                    }
+
+                    "tpLinkRsaEncrypt" -> {
+                        val plaintext = call.argument<String>("plaintext") ?: ""
+                        val modulusHex = call.argument<String>("modulusHex") ?: ""
+                        val exponentHex = call.argument<String>("exponentHex") ?: "10001"
+                        val oaep = call.argument<Boolean>("oaep") ?: false
+                        try {
+                            result.success(tpLinkRsaEncrypt(plaintext, modulusHex, exponentHex, oaep))
+                        } catch (t: Throwable) {
+                            result.error("CRYPTO_ERROR", t.message ?: t.toString(), null)
+                        }
+                    }
+
+                    "tpLinkAesEncrypt" -> {
+                        val plaintext = call.argument<String>("plaintext") ?: ""
+                        val key = call.argument<String>("key") ?: ""
+                        val iv = call.argument<String>("iv") ?: ""
+                        try {
+                            result.success(tpLinkAesEncrypt(plaintext, key, iv))
+                        } catch (t: Throwable) {
+                            result.error("CRYPTO_ERROR", t.message ?: t.toString(), null)
+                        }
+                    }
+
+                    "tpLinkAesDecrypt" -> {
+                        val ciphertext = call.argument<String>("ciphertext") ?: ""
+                        val key = call.argument<String>("key") ?: ""
+                        val iv = call.argument<String>("iv") ?: ""
+                        try {
+                            result.success(tpLinkAesDecrypt(ciphertext, key, iv))
                         } catch (t: Throwable) {
                             result.error("CRYPTO_ERROR", t.message ?: t.toString(), null)
                         }
@@ -390,6 +426,65 @@ class MainActivity : FlutterActivity() {
             "fields" to encrypted,
             "encode" to wrappedKey,
         )
+    }
+
+    /**
+     * TP-Link Archer AX / LuCI RSA encryption using raw hex modulus `nn` and exponent `ee`.
+     * Supports both PKCS#1 v1.5 (passwords & classic LuCI signatures) and OAEP-SHA1
+     * (Archer AX72 & SG CLS L1 / CE RED login signatures).
+     */
+    private fun tpLinkRsaEncrypt(
+        plaintext: String,
+        modulusHex: String,
+        exponentHex: String,
+        oaep: Boolean,
+    ): String {
+        val cleanMod = modulusHex.trim()
+        val n = BigInteger(cleanMod, 16)
+        val e = BigInteger(exponentHex.trim(), 16)
+        val pubKey = KeyFactory.getInstance("RSA").generatePublic(RSAPublicKeySpec(n, e))
+        val transformation = if (oaep) {
+            "RSA/ECB/OAEPWithSHA-1AndMGF1Padding"
+        } else {
+            "RSA/ECB/PKCS1Padding"
+        }
+        val cipher = Cipher.getInstance(transformation)
+        cipher.init(Cipher.ENCRYPT_MODE, pubKey)
+        val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val hex = encrypted.joinToString("") { "%02x".format(it) }
+        return if (hex.length < cleanMod.length) {
+            hex.padStart(cleanMod.length, '0')
+        } else {
+            hex
+        }
+    }
+
+    /**
+     * TP-Link Archer AX / LuCI AES-128-CBC (PKCS5/PKCS7 padding) encryption -> Base64.
+     */
+    private fun tpLinkAesEncrypt(plaintext: String, key: String, iv: String): String {
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(
+            Cipher.ENCRYPT_MODE,
+            SecretKeySpec(key.toByteArray(Charsets.UTF_8), "AES"),
+            IvParameterSpec(iv.toByteArray(Charsets.UTF_8)),
+        )
+        val out = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(out, Base64.NO_WRAP)
+    }
+
+    /**
+     * TP-Link Archer AX / LuCI AES-128-CBC (PKCS5/PKCS7 padding) decryption from Base64.
+     */
+    private fun tpLinkAesDecrypt(ciphertext: String, key: String, iv: String): String {
+        val raw = Base64.decode(ciphertext.trim(), Base64.DEFAULT)
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            SecretKeySpec(key.toByteArray(Charsets.UTF_8), "AES"),
+            IvParameterSpec(iv.toByteArray(Charsets.UTF_8)),
+        )
+        return String(cipher.doFinal(raw), Charsets.UTF_8)
     }
 
     /**

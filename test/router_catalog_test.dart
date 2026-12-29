@@ -8,12 +8,12 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('RouterCatalog completeness', () {
-    test('contains all 62 requested router models across 12 brands with unique IDs', () {
-      expect(RouterCatalog.all.length, 62);
+    test('contains all 63 requested router models across 12 brands with unique IDs', () {
+      expect(RouterCatalog.all.length, 63);
       expect(RouterCatalog.brands.length, 12);
 
       final ids = RouterCatalog.all.map((m) => m.id).toSet();
-      expect(ids.length, 62);
+      expect(ids.length, 63);
 
       const requiredModels = [
         'ZTE ZXHN H1601P',
@@ -53,6 +53,7 @@ void main() {
         'Zyxel VMG3625-T20A',
         'Zyxel VMG3625-T50B',
         'Zyxel DX3301-T0',
+        'TP-Link Archer AX72',
         'TP-Link TD-W8901N',
         'TP-Link TD-W8951ND',
         'TP-Link TD-W8961N',
